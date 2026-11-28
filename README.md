@@ -19,3 +19,7 @@ A personal Android app built for one phone (a Pixel 10 on Android 17). It's shar
 - Uses undocumented Android and Google behavior that can break with any update.
 - The bridge uses an unofficial Google Messages client. Google may break it or object to it.
 - Needs your own Anthropic API key.
+
+## License
+
+MIT (`LICENSE`), except `bridge/`, which is AGPL-3.0 (`bridge/LICENSE`) because it builds on mautrix-gmessages' `libgm`, which is AGPL-3.0.
