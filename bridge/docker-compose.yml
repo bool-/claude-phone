@@ -1,0 +1,24 @@
+services:
+  bridge:
+    build: .
+    image: claude-phone-bridge:latest
+    container_name: claude-phone-bridge
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      BRIDGE_ADDR: "0.0.0.0:8088"
+      BRIDGE_DATA: /data
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      BRIDGE_PUBLIC_URL: ${BRIDGE_PUBLIC_URL:-https://bridge.example.com}
+      # Password for the OAuth consent page (claude.ai connectors). Empty = BRIDGE_TOKEN.
+      OAUTH_PASSWORD: ${OAUTH_PASSWORD:-}
+      # Optional: a healthchecks ping URL. Pinged every 5 min while connected; /fail when a re-pair is needed.
+      HEALTHCHECK_URL: ${HEALTHCHECK_URL:-}
+    volumes:
+      - bridge-data:/data
+    mem_limit: 256m
+    memswap_limit: 256m
+
+volumes:
+  bridge-data:

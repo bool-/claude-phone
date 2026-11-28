@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive launcher icon (minSdk 34, so it can live in drawable/). Monochrome = themed icons. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ui_launcher_background" />
+    <foreground android:drawable="@drawable/ui_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ui_launcher_foreground" />
+</adaptive-icon>
