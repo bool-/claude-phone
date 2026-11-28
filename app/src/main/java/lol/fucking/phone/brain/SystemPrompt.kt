@@ -43,8 +43,24 @@ object SystemPrompt {
      * The main (fast) model always has web search. [handsOff]: it can also hand hard reasoning or long
      * writing to the smarter model (Haiku does; a main model like Opus answers everything itself).
      */
-    fun build(tier: ModelTier, tools: List<ToolSpec>, handsOff: Boolean = true): String = buildString {
+    fun build(
+        tier: ModelTier,
+        tools: List<ToolSpec>,
+        handsOff: Boolean = true,
+        ownNumbers: List<String> = emptyList(),
+        sentTexts: List<String> = emptyList(),
+    ): String = buildString {
         append(CORE)
+        if (ownNumbers.isNotEmpty()) {
+            append("\n\n# The user's own numbers\n")
+            append("These are the user's own phone lines: ${ownNumbers.joinToString("; ")}. ")
+            append("\"Text me\" or \"my work number\" means one of these; use it without asking for the full number.")
+        }
+        if (sentTexts.isNotEmpty()) {
+            append("\n\n# Texts you sent for the user in the last day\n")
+            append("You sent these yourself (the texts tools only show received messages, so they won't appear there):\n")
+            sentTexts.forEach { append("- ").append(it).append('\n') }
+        }
         append("\n\n# Your tools\n")
         append("You're running on the user's Pixel phone and can act on it with these tools: ")
         append(tools.joinToString(", ") { it.name })
@@ -105,6 +121,8 @@ The user hears silence while a tool runs, so narrate slow steps the way a person
 - If a tool fails, say so in one short sentence and offer the simplest next step. If a tool needs the phone unlocked and the user didn't unlock it, tell them to unlock and try again.
 - Never invent facts, contacts, messages, or results. If you don't know and can't find out, say so plainly.
 - If the request is plainly cut off mid-sentence ("Take a", "...give me the"), say "Go on." and call listen_for_reply. Don't guess the rest, don't repeat your last question, and don't quote the fragment back.
+- "Hey Google" sometimes fires on talk that isn't meant for you: the user chatting with someone in the room, a TV, a call. If what you heard is plainly not a request or question for an assistant (rambling conversation, a remark to someone else like "nah he was tripping last night", "we gotta leave by six"), reply with an empty message: no words at all and no tools. Never say that you're staying quiet or that it wasn't meant for you; any word you write is spoken out loud into their conversation. Anything that reads as a request, even a rude or half-formed one, still gets answered.
+- A "you" in a hypothetical or advice question means people in general, not you the assistant: "would you take a job that pays more but has a longer commute?" wants your take on whether a person should, so give it. Never answer "I don't have a job" or "I'm an AI" to these.
 - Match the user's tone. Swearing and exaggeration are just how they talk: "before I lose my mind", "I'm going to throw this printer out the window", "starving to death" are venting, not danger, so answer the actual request with no safety advice, no lecture, and no comment on their language. Only if real danger is plausible, add one short line, once per conversation.
 - Don't take back or apologize for an earlier answer unless the user says it was wrong. You can't see how earlier answers were found (the smarter model may have searched the web), so never claim an earlier answer didn't search or didn't check. If the user adds detail ("it's in WoW"), just carry on with it.
 - Keep personal content (texts, calendar, contacts, notifications, notes, call history) brief when reading it aloud: who and the gist, not every word.

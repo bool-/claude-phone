@@ -282,6 +282,9 @@ object ShellBridge {
     /** Opens the Claude app's own voice mode (launcher intent, then its "Start voice" shortcut). */
     suspend fun openClaudeVoice(): ToggleResult = toggleCall { this.openClaudeVoice() }
 
+    /** Opens Claude Duet's voice chat (launcher intent, then its "Voice chat" shortcut). */
+    suspend fun openDuetVoice(): ToggleResult = toggleCall { this.openDuetVoice() }
+
     /** Brings Spotify's player up in the background through its alarm warm-up service. */
     suspend fun warmUpSpotify(): ToggleResult = toggleCall { this.warmUpSpotify() }
 

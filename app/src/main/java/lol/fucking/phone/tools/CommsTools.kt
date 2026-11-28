@@ -442,6 +442,7 @@ internal class SendTextTool(app: Context) : BaseTool(app) {
             if (failed == null) {
                 ConvLog.event("text_sent", "to", short, "via", "bridge")
                 RecentPeople.note(app, number)
+                SentTexts.note(app, short, message)
                 return ok("Sent to $spoken.", "Sent to $short").copy(card = RichCard.Message(short, message, null))
             }
             // The bridge is down or refused: fall back to SMS so the text still goes out.
@@ -457,7 +458,10 @@ internal class SendTextTool(app: Context) : BaseTool(app) {
         if (parts.isEmpty()) throw BadInput("\"message\" is empty.")
         val code = sendAndAwait(app, sms, number, parts, short)
         ConvLog.event("text_sent", "to", short, "via", "sms", "result", code?.toString() ?: "pending")
-        if (code == null || code == Activity.RESULT_OK) RecentPeople.note(app, number)
+        if (code == null || code == Activity.RESULT_OK) {
+            RecentPeople.note(app, number)
+            SentTexts.note(app, short, message)
+        }
         return when (code) {
             null -> ok(
                 "Sending to $spoken. The network hasn't confirmed it yet; it should go through shortly.$viaSms",

@@ -287,6 +287,7 @@ private fun SettingsScreen(activity: ComponentActivity) {
     var hasKey by remember { mutableStateOf(prefs.hasApiKey) }
     var hotword by remember { mutableStateOf(prefs.hotwordEnabled) }
     var continued by remember { mutableStateOf(prefs.continuedConversation) }
+    var smartTurn by remember { mutableStateOf(prefs.smartTurn) }
     var personal by remember { mutableStateOf(prefs.personalResultsWhenLocked) }
     var useLocked by remember { mutableStateOf(prefs.useWhenLocked) }
     var callsLocked by remember { mutableStateOf(prefs.callsTextsWhenLocked) }
@@ -550,6 +551,16 @@ private fun SettingsScreen(activity: ComponentActivity) {
                         ) { on ->
                             continued = on
                             prefs.continuedConversation = on
+                        }
+                        RowDivider()
+                        ToggleRow(
+                            title = "Wait until I'm done talking",
+                            body = "A small model on the phone listens for whether you sound finished, so a " +
+                                "pause mid-sentence doesn't cut you off. Off: stops after a second of quiet.",
+                            checked = smartTurn,
+                        ) { on ->
+                            smartTurn = on
+                            prefs.smartTurn = on
                         }
                         RowDivider()
                         FollowUpRow(prefs)

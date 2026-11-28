@@ -30,7 +30,12 @@ sealed interface ListenEvent {
     data object Ready : ListenEvent
     data class Level(val value: Float) : ListenEvent
     data class Partial(val text: String) : ListenEvent
-    data class Final(val text: String) : ListenEvent
+    /**
+     * [turnComplete]: Smart Turn's last verdict on the trigger stream when the recognizer ended the
+     * utterance itself. False means the user sounded mid-sentence, so the caller should keep listening.
+     * Null when there was no verdict (mic audio, the model off or not loaded, or our own silence cap).
+     */
+    data class Final(val text: String, val turnComplete: Boolean? = null) : ListenEvent
     /**
      * The words haven't changed for [SETTLE_MS] while still listening: the user has probably stopped.
      * A hint to start work early; [Final] still follows (or the user keeps talking).
@@ -60,6 +65,12 @@ sealed interface ListenEvent {
 class Listener(context: Context) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
+    private val prefs = lol.fucking.phone.settings.Prefs(app)
+
+    init {
+        // Contact names for recognizer biasing: read off the main thread before the first listen.
+        ContactNames.prefetch(app)
+    }
 
     // Main thread only.
     private var recognizer: SpeechRecognizer? = null
@@ -118,7 +129,13 @@ class Listener(context: Context) {
         recognizer = null
     }
 
-    private fun streamIntent(source: ParcelFileDescriptor): Intent = recognizeIntent().apply {
+    private fun streamIntent(source: ParcelFileDescriptor, smartTurn: Boolean): Intent = recognizeIntent().apply {
+        if (smartTurn) {
+            // Smart Turn decides when the user is done and ends the stream itself; the recognizer's
+            // own silence endpointing only backs it up, so it mustn't cut in first.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SMART_TURN_RECOGNIZER_SILENCE_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, SMART_TURN_RECOGNIZER_SILENCE_MS)
+        }
         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, source)
         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
@@ -136,6 +153,11 @@ class Listener(context: Context) {
         // Assistant-style endpointing: end about a second after the user stops talking.
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_100L)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+        // Contact names and command words, so "Call Ray Ortiz" isn't heard as "Paul Ray Ortiz".
+        ContactNames.cached()?.let { names ->
+            putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, names)
+            putExtra(RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT, true)
+        }
     }
 
     /** One [listen] call. Main thread only. */
@@ -160,10 +182,17 @@ class Listener(context: Context) {
         private var streamOpenedAt = 0L
         /** The recognizer reports levels itself; relay levels are then not needed. */
         private var recognizerLevels = false
+        /** Smart Turn's verdict for the current pause on the stream (see [ListenEvent.Final]). */
+        private var turnVerdict: Boolean? = null
 
         /** The partial transcript stopped changing: hint that the user is probably done. */
         private val settle = Runnable {
-            if (!done && lastPartial.isNotBlank()) send(ListenEvent.Settled(lastPartial))
+            if (!done && lastPartial.isNotBlank()) {
+                send(ListenEvent.Settled(lastPartial))
+                // The words stopped changing: a good moment to ask Smart Turn, even where background
+                // noise keeps the relay from hearing a pause.
+                if (streaming) relay?.requestTurnCheck()
+            }
         }
 
         /** No speech started before the timeout: Silence. */
@@ -226,18 +255,22 @@ class Listener(context: Context) {
                 runCatching { source.close() }
                 return false
             }
+            val smartTurn = prefs.smartTurn
             val relayed = StreamRelay(
                 source = source,
                 sink = pipe[1],
                 onLevel = { db -> main.post { if (live(myAttempt) && !recognizerLevels) onLevel(db) } },
                 onFinished = { outcome -> main.post { onStreamFinished(myAttempt, outcome) } },
+                // Only once loaded (the session loads it after Voice Match); until then, the old rule.
+                turnModel = if (smartTurn) ({ SmartTurn.loaded() }) else null,
+                onTurnCheck = { check -> main.post { if (live(myAttempt)) onTurnCheck(check) } },
             )
             relay = relayed
             relayReadEnd = pipe[0]
             streamAttempt = myAttempt
             streamOpenedAt = SystemClock.uptimeMillis()
             relayed.start()
-            val started = runCatching { r.startListening(streamIntent(pipe[0])) }
+            val started = runCatching { r.startListening(streamIntent(pipe[0], smartTurn)) }
             if (started.isFailure) {
                 debug("startListening(stream) failed: ${started.exceptionOrNull()?.javaClass?.simpleName}")
                 closeStream()
@@ -279,7 +312,30 @@ class Listener(context: Context) {
                     if (lastPartial.isBlank()) fallBackToMic("ended before any speech") else askForResult()
                 // The relay already closed the recognizer's pipe (EOF); make sure it finalizes.
                 StreamRelay.Outcome.SPEECH_ENDED, StreamRelay.Outcome.ENDED -> askForResult()
+                StreamRelay.Outcome.TURN_COMPLETE -> {
+                    turnVerdict = true
+                    askForResult()
+                }
+                StreamRelay.Outcome.SILENCE_CAP -> {
+                    // Waited out the long pause: whatever was said is the request.
+                    turnVerdict = null
+                    askForResult()
+                }
             }
+        }
+
+        private fun onTurnCheck(check: StreamRelay.TurnCheck) {
+            if (check.resumed) {
+                turnVerdict = null
+                return
+            }
+            val v = check.verdict ?: return
+            turnVerdict = v.complete
+            lol.fucking.phone.core.ConvLog.event(
+                "end_of_turn", "p", "%.2f".format(Locale.US, v.probability), "complete", v.complete,
+                "quiet_ms", check.quietMs, "audio_ms", check.audioMs, "why", check.why,
+                "feature_ms", v.featureMs, "infer_ms", v.inferMs,
+            )
         }
 
         private fun askForResult() {
@@ -473,7 +529,7 @@ class Listener(context: Context) {
                 // A stream that produced no words (noise, or audio the recognizer couldn't use): the
                 // user may still be about to talk, so give the mic its turn.
                 if (text.isBlank() && streaming) return fallBackToMic("no words in the stream")
-                end(if (text.isBlank()) ListenEvent.Silence else ListenEvent.Final(text))
+                end(if (text.isBlank()) ListenEvent.Silence else ListenEvent.Final(text, if (streaming) turnVerdict else null))
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -491,6 +547,8 @@ class Listener(context: Context) {
         const val MAX_UTTERANCE_MS = 25_000L
         const val RESULT_WATCHDOG_MS = 4_000L
         const val STREAM_SAMPLE_RATE = 16_000
+        /** Recognizer endpointing while Smart Turn runs: a backstop past the relay's own cap. */
+        const val SMART_TURN_RECOGNIZER_SILENCE_MS = 3_500L
 
         /** Set once the on-device recognizer lacks this language; the service is used from then on. */
         @Volatile var onDeviceBroken = false
@@ -522,10 +580,27 @@ private class StreamRelay(
     private val onLevel: (Float) -> Unit,
     /** Called once when relaying stops on its own (not after [stop]). Relay thread. */
     private val onFinished: (Outcome) -> Unit,
+    /** Smart Turn, if on (null while it loads); then it decides the end of speech. Relay thread. */
+    private val turnModel: (() -> SmartTurn?)? = null,
+    /** Each Smart Turn check, and speech resuming after one. Relay thread. */
+    private val onTurnCheck: (TurnCheck) -> Unit = {},
 ) {
+    class TurnCheck(
+        val verdict: SmartTurn.Verdict?,
+        val quietMs: Int,
+        val audioMs: Int,
+        val why: String,
+        /** Speech started again after a "not finished" verdict. */
+        val resumed: Boolean = false,
+    )
+
     enum class Outcome {
         /** Speech, then [STREAM_END_SILENCE_MS] of quiet: the recognizer's pipe was closed. */
         SPEECH_ENDED,
+        /** Smart Turn said the user finished, during a pause: the recognizer's pipe was closed. */
+        TURN_COMPLETE,
+        /** Smart Turn on, but it kept saying "not finished" until [LONG_SILENCE_MS] of quiet. */
+        SILENCE_CAP,
         /** The source ended (12 s cap, rejection, stop) after speech. */
         ENDED,
         /** The source ended before any speech. */
@@ -537,6 +612,35 @@ private class StreamRelay(
     }
 
     @Volatile private var stopped = false
+    @Volatile private var checkRequested = false
+
+    /** Ask for a Smart Turn check at the next frame (the transcript stopped changing). */
+    fun requestTurnCheck() {
+        checkRequested = true
+    }
+
+    /** The last [WhisperFeatures.N_SAMPLES] samples, as a ring. Relay thread only. */
+    private val ring = ShortArray(WhisperFeatures.N_SAMPLES)
+    private var ringPos = 0
+    private var ringCount = 0
+
+    private fun remember(frame: ByteArray, samples: Int) {
+        for (i in 0 until samples) {
+            ring[ringPos] = ((frame[2 * i].toInt() and 0xff) or (frame[2 * i + 1].toInt() shl 8)).toShort()
+            ringPos = (ringPos + 1) % ring.size
+        }
+        ringCount = minOf(ringCount + samples, ring.size)
+    }
+
+    private fun runCheck(model: SmartTurn, quietMs: Int, why: String): SmartTurn.Verdict? {
+        val n = ringCount
+        val ordered = ShortArray(n)
+        val start = (ringPos - n + ring.size) % ring.size
+        for (i in 0 until n) ordered[i] = ring[(start + i) % ring.size]
+        val v = runCatching { model.check(ordered, n) }.getOrNull()
+        onTurnCheck(TurnCheck(v, quietMs, n * 1000 / SAMPLE_RATE, why))
+        return v
+    }
     private val input = ParcelFileDescriptor.AutoCloseInputStream(source)
     private val output = ParcelFileDescriptor.AutoCloseOutputStream(sink)
 
@@ -559,6 +663,10 @@ private class StreamRelay(
         var quietMs = 0
         var floor = -1.0
         var outcome = Outcome.STOPPED
+        // Smart Turn checks in the current pause, and whether the last one said "not finished".
+        var pauseChecks = 0
+        var saidUnfinished = false
+        var sinceCheckMs = Int.MAX_VALUE / 2
         try {
             while (!stopped) {
                 var n = 0
@@ -571,6 +679,7 @@ private class StreamRelay(
                 val samples = n / 2
                 if (samples > 0) {
                     output.write(frame, 0, samples * 2)
+                    if (turnModel != null) remember(frame, samples)
                     var sum = 0.0
                     for (i in 0 until samples) {
                         val v = (frame[2 * i].toInt() and 0xff) or (frame[2 * i + 1].toInt() shl 8)
@@ -599,9 +708,42 @@ private class StreamRelay(
                         if (voicedMs >= MIN_SPEECH_MS) heard = true
                     } else {
                         quietMs = if (voiced) 0 else quietMs + ms
-                        if (quietMs >= STREAM_END_SILENCE_MS) {
-                            outcome = Outcome.SPEECH_ENDED
-                            break
+                        sinceCheckMs += ms
+                        val model = turnModel?.invoke()
+                        if (model == null) {
+                            if (quietMs >= STREAM_END_SILENCE_MS) {
+                                outcome = Outcome.SPEECH_ENDED
+                                break
+                            }
+                        } else {
+                            if (voiced) {
+                                if (saidUnfinished) onTurnCheck(TurnCheck(null, 0, 0, "resumed", resumed = true))
+                                pauseChecks = 0
+                                saidUnfinished = false
+                            }
+                            // A pause long enough to judge, a longer one to judge again (more trailing
+                            // quiet changes the verdict), or the transcript stopped changing.
+                            val why = when {
+                                pauseChecks == 0 && quietMs >= FIRST_CHECK_MS -> "pause"
+                                pauseChecks == 1 && quietMs >= SECOND_CHECK_MS -> "long_pause"
+                                checkRequested && sinceCheckMs >= MIN_CHECK_GAP_MS -> "words_settled"
+                                else -> null
+                            }
+                            checkRequested = false
+                            if (why != null) {
+                                if (why != "words_settled") pauseChecks++
+                                sinceCheckMs = 0
+                                val v = runCheck(model, quietMs, why)
+                                if (v != null && v.complete) {
+                                    outcome = Outcome.TURN_COMPLETE
+                                    break
+                                }
+                                saidUnfinished = v != null
+                            }
+                            if (quietMs >= LONG_SILENCE_MS) {
+                                outcome = Outcome.SILENCE_CAP
+                                break
+                            }
                         }
                     }
                 }
@@ -617,6 +759,7 @@ private class StreamRelay(
             runCatching { output.close() }
             runCatching { input.close() }
             java.util.Arrays.fill(frame, 0.toByte())
+            java.util.Arrays.fill(ring, 0.toShort())
             if (!stopped) onFinished(outcome)
         }
     }
@@ -628,5 +771,14 @@ private class StreamRelay(
         const val MIN_SPEECH_MS = 250
         /** About -44 dBFS: below this nothing counts as speech, however quiet the room. */
         const val MIN_SPEECH_RMS = 0.006
+
+        /** Smart Turn: first check this far into a pause (its authors pair it with a ~200 ms VAD stop). */
+        const val FIRST_CHECK_MS = 300
+        /** Second check if the first said "not finished": the extra quiet often flips it. */
+        const val SECOND_CHECK_MS = 1_100
+        /** Checks asked for by settled words: at most this often. */
+        const val MIN_CHECK_GAP_MS = 400
+        /** Smart Turn kept saying "not finished": end anyway after this much quiet. */
+        const val LONG_SILENCE_MS = 2_500
     }
 }

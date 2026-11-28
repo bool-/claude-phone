@@ -58,6 +58,14 @@ class Prefs(context: Context) {
         get() = prefs.getInt("follow_up_minutes", 10)
         set(v) = prefs.edit { putInt("follow_up_minutes", v) }
 
+    /**
+     * Smart Turn decides when the user has finished talking after "Hey Google" (a small on-phone model),
+     * instead of stopping at the first second of quiet.
+     */
+    var smartTurn: Boolean
+        get() = prefs.getBoolean("smart_turn", true)
+        set(v) = prefs.edit { putBoolean("smart_turn", v) }
+
     /** "Hey Google" works on the lock screen at all (off: unlock first, like Gemini's setting). */
     var useWhenLocked: Boolean
         get() = prefs.getBoolean("use_locked", true)

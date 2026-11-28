@@ -552,15 +552,20 @@ class ShellService() : IShellService.Stub() {
         return if (r.exit == 0 && !r.output.contains("Error")) "" else "warm-up failed"
     }
 
-    override fun openClaudeVoice(): String {
-        // 1. Claude in front first: started from the background, its trampoline into voice is blocked.
-        val launch = exec(listOf("/system/bin/monkey", "-p", CLAUDE_PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"), 8_000L)
-        if (launch.exit != 0) return "couldn't open Claude"
+    override fun openClaudeVoice(): String = openVoiceShortcut(CLAUDE_PACKAGE, "quick_action_voice", "Claude")
+
+    override fun openDuetVoice(): String = openVoiceShortcut(DUET_PACKAGE, "aibo.quick-action.converse", "Duet")
+
+    /** Fixed package/shortcut pairs only (above): never a caller-supplied target. */
+    private fun openVoiceShortcut(pkg: String, shortcutId: String, label: String): String {
+        // 1. The app in front first: started from the background, its trampoline into voice is blocked.
+        val launch = exec(listOf("/system/bin/monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"), 8_000L)
+        if (launch.exit != 0) return "couldn't open $label"
         val deadline = android.os.SystemClock.uptimeMillis() + 3_000L
         while (android.os.SystemClock.uptimeMillis() < deadline) {
             val top = exec(listOf("/system/bin/dumpsys", "activity", "activities"), 3_000L).output
                 .lineSequence().firstOrNull { "topResumedActivity" in it || "mResumedActivity" in it }.orEmpty()
-            if (CLAUDE_PACKAGE in top) break
+            if (pkg in top) break
             Thread.sleep(150)
         }
         Thread.sleep(300)
@@ -572,10 +577,10 @@ class ShellService() : IShellService.Stub() {
                 .getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)!!
             val start = svc.javaClass.methods.first { it.name == "startShortcut" }
             // Android 17: (caller, callingPackage, packageName, featureId, shortcutId, sourceBounds, options, userId)
-            val ok = start.invoke(svc, null, "com.android.shell", CLAUDE_PACKAGE, null, "quick_action_voice", null, null, 0)
+            val ok = start.invoke(svc, null, "com.android.shell", pkg, null, shortcutId, null, null, 0)
             if (ok == true) "" else "shortcut refused"
         } catch (e: Throwable) {
-            Log.w(TAG, "openClaudeVoice: ${e.javaClass.simpleName}")
+            Log.w(TAG, "open $label voice: ${e.javaClass.simpleName}")
             "shortcut failed"
         }
     }
@@ -650,6 +655,7 @@ class ShellService() : IShellService.Stub() {
 
         private const val AM = "/system/bin/am"
         private const val CLAUDE_PACKAGE = "com.anthropic.claude"
+        private const val DUET_PACKAGE = "com.anthropic.aibo"
         private const val CMD = "/system/bin/cmd"
         private const val ASSISTANT_ROLE = "android.app.role.ASSISTANT"
         private const val GSA_PACKAGE = "com.google.android.googlequicksearchbox"

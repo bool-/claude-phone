@@ -80,4 +80,8 @@ interface IShellService {
     // it's resumed, then starts its "Start voice" shortcut (quick_action_voice) the way a launcher
     // does. Google stays the default assistant. "" on success, else a short reason.
     String openClaudeVoice() = 24;
+
+    // The same for Claude Duet (com.anthropic.aibo): its launcher activity, then its "Voice chat"
+    // shortcut (aibo.quick-action.converse). "" on success, else a short reason.
+    String openDuetVoice() = 25;
 }

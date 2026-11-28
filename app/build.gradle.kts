@@ -16,6 +16,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        // ONNX Runtime (Smart Turn) ships native code for every CPU type (about 36-45 MB each): keep
+        // only the Pixel's. Add "x86_64" here to run on an emulator.
+        ndk { abiFilters += setOf("arm64-v8a") }
     }
 
     buildTypes {
@@ -65,6 +68,7 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(libs.anthropic.java)
+    implementation(libs.onnxruntime.android)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

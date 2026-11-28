@@ -79,8 +79,17 @@ class ClaudeConversation(
         else phoneTools + InternalTools.listenForReply
     }
     private val smartTools: List<ToolSpec> by lazy { phoneTools + InternalTools.listenForReply }
-    private val fastSystem: String by lazy { SystemPrompt.build(ModelTier.Fast, phoneTools, handsOff = fastHandsOff) }
-    private val smartSystem: String by lazy { SystemPrompt.build(ModelTier.Smart, phoneTools) }
+    // Read once per session, like the tools, so the cached prefix stays byte-identical.
+    private val ownNumbers: List<String> by lazy {
+        lol.fucking.phone.tools.Lines.list(appContext).mapNotNull { l -> l.number?.let { "${l.name} $it" } }
+    }
+    private val sentTexts: List<String> by lazy { lol.fucking.phone.tools.SentTexts.promptLines(appContext) }
+    private val fastSystem: String by lazy {
+        SystemPrompt.build(ModelTier.Fast, phoneTools, handsOff = fastHandsOff, ownNumbers = ownNumbers, sentTexts = sentTexts)
+    }
+    private val smartSystem: String by lazy {
+        SystemPrompt.build(ModelTier.Smart, phoneTools, ownNumbers = ownNumbers, sentTexts = sentTexts)
+    }
 
     /** Sends one user utterance and streams the turn's events. Cold flow: collecting runs the turn. */
     fun send(userText: String): Flow<BrainEvent> = channelFlow {
@@ -425,7 +434,10 @@ class ClaudeConversation(
 
             val calls = reply.toolCalls
             if (calls.isEmpty()) {
-                if (!spokeAny) speakLine(if (actedAny) "Done." else "Okay.")
+                // An empty reply with nothing done means "that wasn't for me" (overheard talk, a TV):
+                // end silently instead of answering a conversation the user is having with someone else.
+                if (!spokeAny && actedAny) speakLine("Done.")
+                if (!spokeAny && !actedAny) ConvLog.event("silent_reply")
                 // listen_for_reply is the real signal, but the model sometimes asks a genuine question
                 // ("Text Jamie: running late?") and forgets the tool. Listen then too, unless the
                 // question is a reflexive offer of more help, which would loop the conversation.

@@ -159,6 +159,9 @@ class SessionController(context: Context) {
         // The user is mid-sentence after "Hey Google": no chime, listen at once. Media pauses
         // only once the hotword is believable, so a false trigger doesn't stutter the music.
         if (entry != Entry.HOTWORD && typed == null) holdSessionFocus()
+        // Smart Turn loads only for a believable session: the side key or a manual open now, "Hey
+        // Google" once Voice Match accepts it (false triggers are common).
+        if (entry != Entry.HOTWORD && typed == null && prefs.smartTurn) SmartTurn.peek(app)
         _state.value = SessionState(phase = SessionPhase.Listening)
         sessionJob = scope.launch {
             runLoop(
@@ -171,6 +174,7 @@ class SessionController(context: Context) {
     /** Google's second stage confirmed the hotword. */
     fun onHotwordConfirmed() {
         hotwordConfirmed = true
+        if (prefs.smartTurn) SmartTurn.peek(app)
         if (!closed) holdSessionFocus()
     }
 
@@ -336,6 +340,7 @@ class SessionController(context: Context) {
             while (true) {
                 var final: String? = null
                 var rawFinal = ""
+                var turnComplete: Boolean? = null
                 var failure: String? = null
                 val source = audio
                 audio = null
@@ -356,6 +361,7 @@ class SessionController(context: Context) {
                         is ListenEvent.Final -> {
                             rawFinal = ev.text.trim()
                             final = if (stripHotword) stripHotword(ev.text) else rawFinal
+                            turnComplete = ev.turnComplete
                         }
                         is ListenEvent.Settled -> {
                             // Start Claude on these words now; kept only if the final text matches.
@@ -383,8 +389,9 @@ class SessionController(context: Context) {
                     // The recognizer ends a turn after ~1.1 s of quiet, so a pause mid-thought cuts the user
                     // off ("Turn off the..."). When the words plainly aren't finished, keep listening a
                     // little longer, without a chime, and join the rest on. Finished requests never wait.
-                    if (Utterance.looksUnfinished(text)) {
-                        ConvLog.event("heard_unfinished", "text", text)
+                    // Smart Turn heard a mid-sentence pause the recognizer ended on anyway: same treatment.
+                    if (Utterance.looksUnfinished(text) || turnComplete == false) {
+                        ConvLog.event("heard_unfinished", "text", text, "smart_turn", turnComplete == false)
                         val more = listenMore(text)
                         if (!more.isNullOrBlank()) text = "$text $more"
                     }

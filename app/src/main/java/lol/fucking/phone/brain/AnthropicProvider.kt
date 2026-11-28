@@ -1,5 +1,6 @@
 package lol.fucking.phone.brain
 
+import android.os.SystemClock
 import android.util.Log
 import com.anthropic.client.AnthropicClient
 import com.anthropic.client.okhttp.AnthropicOkHttpClient
@@ -43,9 +44,12 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
@@ -84,41 +88,99 @@ import org.json.JSONObject
  */
 class AnthropicProvider(private val prefs: Prefs) : ModelProvider {
 
+    /** One try at a streaming request. Once [dead], nothing it reads reaches the flow. */
+    private class Attempt {
+        val dead = AtomicBoolean(false)
+        val live = AtomicReference<StreamResponse<RawMessageStreamEvent>?>(null)
+        /** elapsedRealtime of the last stream event, 0 until the first one. */
+        val lastEventAt = AtomicLong(0L)
+        @Volatile var job: Job? = null
+
+        fun kill() {
+            dead.set(true)
+            live.getAndSet(null)?.let { runCatching { it.close() } }
+            job?.cancel()
+        }
+    }
+
     override fun streamTurn(request: TurnRequest): Flow<ProviderEvent> = callbackFlow {
         val out: ProducerScope<ProviderEvent> = this
-        val cancelled = AtomicBoolean(false)
-        val live = AtomicReference<StreamResponse<RawMessageStreamEvent>?>(null)
+        val current = AtomicReference<Attempt?>(null)
 
         // The SDK's streaming call is blocking. It runs on a detached IO worker so that a cancel
         // completes this flow immediately; closing the live response unblocks the worker's read.
-        val worker = workerScope.launch {
-            try {
-                val apiKey = prefs.apiKey?.takeIf { it.isNotBlank() }
-                    ?: throw ProviderException(ProviderErrorKind.MissingKey, NO_KEY_SPOKEN)
-                val params = buildParams(request)
-                val response = clientFor(apiKey).messages().createStreaming(params)
-                live.set(response)
-                if (cancelled.get()) {
-                    runCatching { response.close() }
+        fun launchAttempt(apiKey: String, params: MessageCreateParams): Attempt {
+            val a = Attempt()
+            current.set(a)
+            a.job = workerScope.launch {
+                try {
+                    val response = clientFor(apiKey).messages().createStreaming(params)
+                    a.live.set(response)
+                    if (a.dead.get()) {
+                        runCatching { response.close() }
+                        return@launch
+                    }
+                    try {
+                        pump(response, request, out, a.dead, a.lastEventAt)
+                    } finally {
+                        a.live.compareAndSet(response, null)
+                        runCatching { response.close() }
+                    }
+                    if (!a.dead.get()) out.close()
+                } catch (t: Throwable) {
+                    if (!a.dead.get()) out.close(mapError(t))
+                }
+            }
+            return a
+        }
+
+        // Stall watchdog. A request on a connection that died under us (for example a cell handoff)
+        // hangs until the 60 s read timeout with nothing said, so: no first event within
+        // FIRST_EVENT_MS -> drop it, rebuild the client (fresh connection pool) and send it once more;
+        // a second stall, or a stream that goes quiet for STREAM_GAP_MS, fails out loud. Retrying is
+        // safe because nothing has reached the flow yet and the Messages API has no side effects.
+        launch {
+            val apiKey = prefs.apiKey?.takeIf { it.isNotBlank() }
+            if (apiKey == null) {
+                out.close(ProviderException(ProviderErrorKind.MissingKey, NO_KEY_SPOKEN))
+                return@launch
+            }
+            val params = try {
+                withContext(Dispatchers.IO) { buildParams(request) }
+            } catch (t: Throwable) {
+                out.close(mapError(t))
+                return@launch
+            }
+            var attempt = 1
+            var a = launchAttempt(apiKey, params)
+            var startedAt = SystemClock.elapsedRealtime()
+            while (true) {
+                delay(WATCH_TICK_MS)
+                if (a.job?.isCompleted == true) return@launch
+                val now = SystemClock.elapsedRealtime()
+                val last = a.lastEventAt.get()
+                if (last == 0L && now - startedAt >= FIRST_EVENT_MS) {
+                    lol.fucking.phone.core.ConvLog.event("model_stall", "model", request.model, "attempt", attempt, "where", "first_event", "ms", now - startedAt)
+                    a.kill()
+                    if (attempt >= MAX_ATTEMPTS) {
+                        out.close(ProviderException(ProviderErrorKind.Network, STALL_SPOKEN))
+                        return@launch
+                    }
+                    dropClient()
+                    attempt++
+                    a = launchAttempt(apiKey, params)
+                    startedAt = SystemClock.elapsedRealtime()
+                } else if (last != 0L && now - last >= STREAM_GAP_MS) {
+                    lol.fucking.phone.core.ConvLog.event("model_stall", "model", request.model, "attempt", attempt, "where", "mid_stream", "ms", now - last)
+                    a.kill()
+                    dropClient()
+                    out.close(ProviderException(ProviderErrorKind.Network, STALL_SPOKEN))
                     return@launch
                 }
-                try {
-                    pump(response, request, out, cancelled)
-                } finally {
-                    live.compareAndSet(response, null)
-                    runCatching { response.close() }
-                }
-                out.close()
-            } catch (t: Throwable) {
-                if (!cancelled.get()) out.close(mapError(t))
             }
         }
 
-        awaitClose {
-            cancelled.set(true)
-            live.getAndSet(null)?.let { runCatching { it.close() } }
-            worker.cancel()
-        }
+        awaitClose { current.getAndSet(null)?.kill() }
     }.buffer(Channel.UNLIMITED)
 
     /**
@@ -156,6 +218,7 @@ class AnthropicProvider(private val prefs: Prefs) : ModelProvider {
         request: TurnRequest,
         out: ProducerScope<ProviderEvent>,
         cancelled: AtomicBoolean,
+        lastEventAt: AtomicLong,
     ) {
         val accumulator = MessageAccumulator.create()
         // Text streamed since the last TextEnd. Citations split one sentence across several
@@ -184,6 +247,7 @@ class AnthropicProvider(private val prefs: Prefs) : ModelProvider {
         val toolsWithoutInput = HashMap<Long, String>()
         for (event in response) {
             if (cancelled.get()) return
+            lastEventAt.set(SystemClock.elapsedRealtime())
             event.contentBlockStart().orElse(null)?.let { start ->
                 val block = start.contentBlock()
                 val initial = when {
@@ -604,6 +668,23 @@ class AnthropicProvider(private val prefs: Prefs) : ModelProvider {
 
         private var cachedKey: String? = null
         private var cachedClient: AnthropicClient? = null
+
+        /** Watchdog limits for [streamTurn]. message_start normally lands in well under 2 s. */
+        private const val FIRST_EVENT_MS = 8_000L
+        private const val STREAM_GAP_MS = 20_000L
+        private const val WATCH_TICK_MS = 250L
+        private const val MAX_ATTEMPTS = 2
+        private const val STALL_SPOKEN = "Claude isn't answering right now. Try again."
+
+        /**
+         * Forgets the cached client so the next request opens fresh connections. Not closed: another
+         * stream (a speculation) may still be reading on it; its threads idle out on their own.
+         */
+        @Synchronized
+        private fun dropClient() {
+            cachedClient = null
+            cachedKey = null
+        }
 
         @Synchronized
         private fun clientFor(apiKey: String): AnthropicClient {

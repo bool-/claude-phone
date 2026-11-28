@@ -483,11 +483,13 @@ internal class OpenAppTool(app: Context) : BaseTool(app) {
 internal class OpenClaudeVoiceTool(app: Context) : BaseTool(app) {
     override val spec = ToolSpec(
         name = "open_claude_voice",
-        description = "Opens the Claude app's own voice mode, for when the user wants to keep talking " +
+        description = "Opens a Claude app's own voice mode, for when the user wants to keep talking " +
             "there (\"open Claude voice\", \"talk to Claude in the app\", \"let's continue this in Claude\"). " +
-            "This assistant closes. Pass a short summary when there's a conversation to carry over: it's " +
-            "copied so the user can paste it.",
+            "app \"duet\" opens Claude Duet's voice chat instead, when they name Duet (\"open Duet\", " +
+            "\"voice mode in Claude Duet\"). This assistant closes. Pass a short summary when there's a " +
+            "conversation to carry over: it's copied so the user can paste it.",
         inputSchema = Schema.obj(
+            "app" to Schema.string("Which app: the Claude app (default) or Claude Duet.", listOf("claude", "duet")),
             "summary" to Schema.string("Optional: one or two sentences on what you were talking about."),
         ),
     )
@@ -501,14 +503,17 @@ internal class OpenClaudeVoiceTool(app: Context) : BaseTool(app) {
                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("Conversation", summary))
             }
         }
-        val line = if (summary != null) "Opening Claude. What we talked about is copied if you want to paste it." else "Opening Claude."
+        val duet = input.choice("app", listOf("claude", "duet"), mapOf("claude duet" to "duet", "aibo" to "duet")) == "duet"
+        val name = if (duet) "Duet" else "Claude"
+        val line = if (summary != null) "Opening $name. What we talked about is copied if you want to paste it." else "Opening $name."
         // After the spoken line, so Claude's mic doesn't hear it (roughly 60 ms a character).
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             delay(400L + line.length * 60L)
-            val r = lol.fucking.phone.shell.ShellBridge.openClaudeVoice()
-            lol.fucking.phone.core.ConvLog.event("claude_voice", "result", r.toString())
+            val r = if (duet) lol.fucking.phone.shell.ShellBridge.openDuetVoice()
+            else lol.fucking.phone.shell.ShellBridge.openClaudeVoice()
+            lol.fucking.phone.core.ConvLog.event("claude_voice", "app", name, "result", r.toString())
         }
-        return ok("Opening the Claude app's voice mode now.", "Opening Claude").copy(spoken = line)
+        return ok("Opening $name's voice mode now.", "Opening $name").copy(spoken = line)
     }
 
 }

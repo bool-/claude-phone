@@ -111,11 +111,11 @@ internal class McpServer(val name: String, private val url: String, private val 
 
     fun call(tool: String, args: JSONObject): CallResult {
         val result = try {
-            request("tools/call", JSONObject().put("name", tool).put("arguments", args), timeoutMs = 55_000)
+            request("tools/call", JSONObject().put("name", tool).put("arguments", args), timeoutMs = CALL_TIMEOUT_MS)
         } catch (e: McpException) {
             // A stateful server may have forgotten our session: start one and try once more.
             ensureSession()
-            request("tools/call", JSONObject().put("name", tool).put("arguments", args), timeoutMs = 55_000)
+            request("tools/call", JSONObject().put("name", tool).put("arguments", args), timeoutMs = CALL_TIMEOUT_MS)
         } ?: return CallResult("(no result)", null, true)
         val content = result.optJSONArray("content") ?: JSONArray()
         val text = StringBuilder()
@@ -136,6 +136,13 @@ internal class McpServer(val name: String, private val url: String, private val 
 
     companion object {
         const val PROTOCOL = "2025-06-18"
+
+        /**
+         * Read timeout for one tools/call. Real calls finish in 0.3-8 s (30 texts from the bridge is the
+         * slowest); a hung server used to hold the turn silent until the 30 s tool cap or the screen
+         * went off. Two tries (session restart) still fit inside ToolRegistry's 30 s cap.
+         */
+        const val CALL_TIMEOUT_MS = 14_000
     }
 }
 

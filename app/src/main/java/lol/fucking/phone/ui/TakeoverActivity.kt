@@ -111,6 +111,18 @@ class TakeoverActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Debug builds only: `--es smart_turn_bench <file in files/>` runs Smart Turn on a 16 kHz mono
+        // 16-bit WAV (whole, and cut at a few points) and logs probability and timing under SmartTurn.
+        if (BuildConfig.DEBUG && intent?.hasExtra("smart_turn_bench") == true) {
+            super.onCreate(savedInstanceState)
+            val name = intent.getStringExtra("smart_turn_bench").orEmpty()
+            val app = applicationContext
+            Thread {
+                lol.fucking.phone.voice.SmartTurn.bench(app, java.io.File(filesDir, name))
+            }.start()
+            finish()
+            return
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -291,6 +303,7 @@ class TakeoverActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (!::session.isInitialized) return // the debug Smart Turn bench: no card, nothing to close
         // Home / Recents closes the assistant like Gemini. Apps a tool just opened (Maps, the
         // dialer) also trigger this hint, so ignore it right after a tool ran.
         val sinceTool = SystemClock.uptimeMillis() - lastToolActivityAt
@@ -320,7 +333,7 @@ class TakeoverActivity : ComponentActivity() {
             resultReceiverRegistered = false
         }
         exitJob?.cancel()
-        session.release()
+        if (::session.isInitialized) session.release()
         super.onDestroy()
     }
 
