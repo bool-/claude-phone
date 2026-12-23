@@ -16,7 +16,7 @@ $dir = Join-Path $PSScriptRoot '..\logs\shots'
 New-Item -ItemType Directory -Force $dir | Out-Null
 $quoted = "'" + ($Text -replace "'", "'\''") + "'"
 $before = (adb shell "run-as lol.fucking.phone sh -c 'cat files/convlog/*.jsonl 2>/dev/null | grep -c turn_done'" 2>$null)
-adb shell "am start -n lol.fucking.phone/.ui.TakeoverActivity --es text $quoted" | Out-Null
+adb shell "am start -n lol.fucking.phone/.ui.TakeoverActivityFromShell --es text $quoted" | Out-Null
 $deadline = (Get-Date).AddSeconds($WaitSec)
 do {
     Start-Sleep -Milliseconds 400

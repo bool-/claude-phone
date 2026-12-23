@@ -40,7 +40,8 @@ import lol.fucking.phone.voice.SessionController
 /**
  * The Gemini-style overlay. Shows over the lock screen, wakes the display.
  * Extras: "hotword" = "trigger" | "detected" (from the shell service via `am start`), or "refocus"
- * (the shell bringing this card back in front of Gemini's overlay; never starts anything).
+ * (the shell bringing this card back in front of Gemini's overlay; never starts anything). They count only
+ * through the shell-only alias [SHELL_ENTRY] (see [shellExtra]): any app can start the public entry.
  * While alive it also receives the shell service's result broadcast (detected / rejected) for the
  * hotword that opened it; a result for a card that is gone reaches nobody.
  * Action android.intent.action.ASSIST = side key.
@@ -69,6 +70,8 @@ class TakeoverActivity : ComponentActivity() {
      * and a REJECTED closes everything without a trace.
      */
     private var awaitingVoiceMatch = false
+    /** Closes a card whose Voice Match verdict never came, so nothing can listen unseen for long. */
+    private var voiceMatchTimeout: Job? = null
     private var hasResumed = false
     private var lastToolActivityAt = 0L
     private var receiverRegistered = false
@@ -111,11 +114,12 @@ class TakeoverActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Debug builds only: `--es smart_turn_bench <file in files/>` runs Smart Turn on a 16 kHz mono
-        // 16-bit WAV (whole, and cut at a few points) and logs probability and timing under SmartTurn.
-        if (BuildConfig.DEBUG && intent?.hasExtra("smart_turn_bench") == true) {
+        // Debug builds only, through [SHELL_ENTRY]: `--es smart_turn_bench <file in files/>` runs Smart Turn on
+        // a 16 kHz mono 16-bit WAV (whole, and cut at a few points) and logs probability and timing under SmartTurn.
+        val bench = if (BuildConfig.DEBUG) shellExtra(intent, "smart_turn_bench") else null
+        if (bench != null) {
             super.onCreate(savedInstanceState)
-            val name = intent.getStringExtra("smart_turn_bench").orEmpty()
+            val name = bench
             val app = applicationContext
             Thread {
                 lol.fucking.phone.voice.SmartTurn.bench(app, java.io.File(filesDir, name))
@@ -199,7 +203,7 @@ class TakeoverActivity : ComponentActivity() {
         registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
 
-        val hotword = intent.getStringExtra(EXTRA_HOTWORD)
+        val hotword = shellExtra(intent, EXTRA_HOTWORD)
         if (hotword == HOTWORD_REJECTED || hotword == HOTWORD_REFOCUS) {
             // Only a stale rejection, or a refocus that raced the card's dismissal, would ever launch
             // us; there is nothing to show.
@@ -214,28 +218,53 @@ class TakeoverActivity : ComponentActivity() {
     }
 
     /**
-     * Debug builds only: `am start -n lol.fucking.phone/.ui.TakeoverActivity --es text "what time is it"`
-     * runs one turn on that text without the mic and without any sound.
+     * An extra that only the shell user may set, or null. The system fills in the component it checked the
+     * caller against, so an intent naming [SHELL_ENTRY] really did come from someone holding DUMP (or from
+     * [relaunch]). Extras on the public entry are ignored.
+     */
+    private fun shellExtra(intent: Intent?, name: String): String? =
+        if (fromShell(intent)) intent?.getStringExtra(name) else null
+
+    private fun fromShell(intent: Intent?): Boolean = intent?.component?.className == SHELL_ENTRY
+
+    /** A fresh card for [intent], through the entry it came in by, so its extras keep the standing they had. */
+    private fun relaunch(intent: Intent) {
+        val next = Intent(intent)
+        if (!fromShell(intent)) next.setClass(this, TakeoverActivity::class.java)
+        runCatching { startActivity(next) }
+    }
+
+    /**
+     * Debug builds only: `adb shell am start -n lol.fucking.phone/.ui.TakeoverActivityFromShell --es text
+     * "what time is it"` runs one turn on that text without the mic and without any sound.
      */
     private fun typedTextOf(intent: Intent?): String? {
-        val text = intent?.getStringExtra(EXTRA_TEXT)?.trim()?.takeIf { BuildConfig.DEBUG && it.isNotEmpty() }
+        val text = shellExtra(intent, EXTRA_TEXT)?.trim()?.takeIf { BuildConfig.DEBUG && it.isNotEmpty() }
         lol.fucking.phone.core.TestMode.silent = text != null
         return text
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val hotword = shellExtra(intent, EXTRA_HOTWORD)
         // The shell only brought this card back to front: keep the session as it is.
-        if (intent.getStringExtra(EXTRA_HOTWORD) == HOTWORD_REFOCUS) return
+        if (hotword == HOTWORD_REFOCUS) return
         // A typed test request while a card is up: start a fresh card for it.
-        if (BuildConfig.DEBUG && intent.getStringExtra(EXTRA_TEXT) != null) {
+        if (BuildConfig.DEBUG && shellExtra(intent, EXTRA_TEXT) != null) {
             exitJob?.cancel()
             finish()
-            runCatching { startActivity(Intent(intent).setClass(this, TakeoverActivity::class.java)) }
+            relaunch(intent)
+            return
+        }
+        // The side key while an unconfirmed "Hey Google" is still hidden: that one never gets to act on what it
+        // heard, and the side key gets its own, visible card.
+        if (awaitingVoiceMatch && hotword == null) {
+            closeUnseen("superseded")
+            relaunch(intent)
             return
         }
         setIntent(intent)
-        when (val hotword = intent.getStringExtra(EXTRA_HOTWORD)) {
+        when (hotword) {
             // A missed-trigger DETECTED launch (or an old-style result) while we're already up.
             HOTWORD_DETECTED, HOTWORD_REJECTED -> {
                 if (hotword == HOTWORD_DETECTED) hotwordUptime = hotwordUptimeOf(intent)
@@ -244,6 +273,7 @@ class TakeoverActivity : ComponentActivity() {
             // "trigger" again, the side key again, or a manual launch: barge in.
             else -> {
                 hotwordUptime = hotwordUptimeOf(intent)
+                if (awaitingVoiceMatch) startVoiceMatchTimeout() // a new trigger gets its own verdict
                 reopen(intent)
             }
         }
@@ -258,20 +288,37 @@ class TakeoverActivity : ComponentActivity() {
             }
             HOTWORD_REJECTED -> when {
                 // Not the owner (or not "Hey Google" at all): nothing was shown, so leave nothing.
-                awaitingVoiceMatch -> {
-                    lol.fucking.phone.core.ConvLog.event("voice_match", "result", "rejected")
-                    if (sessionStarted) session.dismiss("voice_match_rejected")
-                    exitJob?.cancel()
-                    finish()
-                }
+                awaitingVoiceMatch -> closeUnseen("rejected")
                 sessionStarted -> session.onHotwordRejected()
                 else -> animateOutAndFinish()
             }
         }
     }
 
+    /** Ends a card that was never shown: no sound, no animation, and nothing it heard is acted on. */
+    private fun closeUnseen(result: String) {
+        voiceMatchTimeout?.cancel()
+        lol.fucking.phone.core.ConvLog.event("voice_match", "result", result)
+        if (sessionStarted) session.dismiss("voice_match_$result")
+        exitJob?.cancel()
+        finish()
+    }
+
+    /**
+     * The shell always sends a verdict within 2.5 s of the trigger. If none arrives (the shell service died,
+     * or something else opened this card), the hidden card closes itself.
+     */
+    private fun startVoiceMatchTimeout() {
+        voiceMatchTimeout?.cancel()
+        voiceMatchTimeout = lifecycleScope.launch {
+            delay(VOICE_MATCH_TIMEOUT_MS)
+            if (awaitingVoiceMatch) closeUnseen("timeout")
+        }
+    }
+
     private fun hideUntilVoiceMatch() {
         awaitingVoiceMatch = true
+        startVoiceMatchTimeout()
         // Window alpha, not view visibility: resuming the activity makes the decor view visible again.
         setWindowAlpha(0f)
         // Invisible but full-screen: don't swallow touches meant for whatever is underneath.
@@ -289,12 +336,13 @@ class TakeoverActivity : ComponentActivity() {
     private fun showAfterVoiceMatch() {
         if (!awaitingVoiceMatch) return
         awaitingVoiceMatch = false
+        voiceMatchTimeout?.cancel()
         window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         setWindowAlpha(1f)
     }
 
     private fun hotwordUptimeOf(intent: Intent?): Long =
-        if (intent?.getStringExtra(EXTRA_HOTWORD) != null) intent.getLongExtra(EXTRA_UPTIME, -1L) else -1L
+        if (shellExtra(intent, EXTRA_HOTWORD) != null) intent?.getLongExtra(EXTRA_UPTIME, -1L) ?: -1L else -1L
 
     override fun onResume() {
         super.onResume()
@@ -340,7 +388,7 @@ class TakeoverActivity : ComponentActivity() {
     // -----------------------------------------------------------------------------------------
 
     private fun entryFor(intent: Intent?): Entry = when {
-        intent?.getStringExtra(EXTRA_HOTWORD) != null -> Entry.HOTWORD
+        shellExtra(intent, EXTRA_HOTWORD) != null -> Entry.HOTWORD
         intent?.action == Intent.ACTION_ASSIST -> Entry.SIDE_KEY
         else -> Entry.MANUAL
     }
@@ -351,7 +399,7 @@ class TakeoverActivity : ComponentActivity() {
             // fresh instance instead of resurrecting this one.
             exitJob?.cancel()
             finish()
-            runCatching { startActivity(Intent(intent).setClass(this, TakeoverActivity::class.java)) }
+            relaunch(intent)
             return
         }
         if (sessionStarted) {
@@ -378,7 +426,7 @@ class TakeoverActivity : ComponentActivity() {
     private fun startSession() {
         if (sessionStarted || exiting) return
         sessionStarted = true
-        session.start(entry, typed)
+        session.start(entry, typed, awaitingVoiceMatch)
         if (hotwordConfirmedEarly) session.onHotwordConfirmed()
     }
 
@@ -512,6 +560,8 @@ class TakeoverActivity : ComponentActivity() {
     private enum class NoticeAction { NONE, REQUEST_MIC, OPEN_SETTINGS }
 
     companion object {
+        /** The manifest's alias for this activity that only the shell user can start (guarded by DUMP). */
+        private const val SHELL_ENTRY = "lol.fucking.phone.ui.TakeoverActivityFromShell"
         const val EXTRA_HOTWORD = "hotword"
         /** Debug builds: a typed request (see typedTextOf). */
         const val EXTRA_TEXT = "text"
@@ -529,6 +579,8 @@ class TakeoverActivity : ComponentActivity() {
         private const val DEFAULT_SMART_LABEL = "Smarter model"
         /** Matches the card's slide-out in [TakeoverScreen]. */
         private const val EXIT_ANIMATION_MS = 260L
+        /** A little over the shell's own 2.5 s limit, counted from when this card opened. */
+        private const val VOICE_MATCH_TIMEOUT_MS = 3_000L
         private const val CARD_LINGER_MS = 10_000L
         private const val TOOL_LAUNCH_GRACE_MS = 2_500L
         private const val STARTUP_GRACE_EXTRA_MS = 500L

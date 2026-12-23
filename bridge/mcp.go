@@ -6,8 +6,9 @@ package main
 //
 //   POST /mcp   (Authorization: Bearer <BRIDGE_TOKEN>)
 //
-// Message bodies are never logged. Sending needs confirmed=true, which the tool description reserves
-// for after the user said yes to the exact draft.
+// Message bodies are never logged. Sending takes two calls: a draft, then the same recipient and text
+// again with confirmed=true at least a couple of seconds later (drafts.go). The description reserves the
+// second one for after the user said yes, but the bridge can't check that they did.
 
 import (
 	"bytes"
@@ -101,7 +102,8 @@ var mcpTools = []map[string]any{
 		"name": "send_text",
 		"description": "Sends a text from the owner's phone (as RCS through Google Messages). First call it without " +
 			"confirmed: that only returns the draft. Show the draft to the user, and call again with confirmed true " +
-			"only after they explicitly say yes to that exact recipient and message. Never confirm on your own.",
+			"only after they explicitly say yes to that exact recipient and message. Never confirm on your own. A " +
+			"confirmed call that doesn't match a draft from the last two minutes sends nothing and returns the draft again.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -111,7 +113,7 @@ var mcpTools = []map[string]any{
 			},
 			"required": []string{"to", "text"},
 		},
-		"annotations": map[string]any{"title": "Send a text", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+		"annotations": map[string]any{"title": "Send a text", "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
 	},
 	{
 		"name": "bridge_status",
@@ -349,10 +351,17 @@ func mcpSendText(ctx context.Context, client *libgm.Client, to, text string, con
 	if number == "" {
 		return errorResult(fmt.Sprintf("No phone number for %q: use a number, or the name of someone the owner texted recently.", to))
 	}
-	if !confirmed {
-		return textResult(fmt.Sprintf("Draft only, nothing sent. To %s: %q. Show this to the user; send only after they "+
-			"say yes to it, by calling send_text again with confirmed true.", who, text))
+	draft, ok := textDraft{}, false
+	if confirmed {
+		draft, ok = sendDrafts.redeem(number, text)
 	}
+	if !ok {
+		sendDrafts.issue(number, who, text)
+		return textResult(fmt.Sprintf("Draft only, nothing sent. To %s: %q. Show this to the user; send only after they "+
+			"say yes to it, by calling send_text again with confirmed true and the same recipient and text.", who, text))
+	}
+	// Send what was shown.
+	number, who, text = draft.number, draft.who, draft.text
 	conv, err := conversationFor(ctx, client, number)
 	if err != nil {
 		return errorResult("Couldn't open the conversation: " + err.Error())

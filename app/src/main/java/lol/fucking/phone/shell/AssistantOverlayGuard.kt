@@ -252,7 +252,10 @@ internal class AssistantOverlayGuard(
             return listOfNotNull(base, top).any { GeminiVeto.isGeminiOverlay(it.className) }
         }
 
-        private fun isOurs(t: ActivityManager.RunningTaskInfo, takeover: ComponentName): Boolean =
-            t.topActivity == takeover || t.baseActivity == takeover
+        /** The card, whether the system reports it under its own name or the shell-only alias it was opened by. */
+        private fun isOurs(t: ActivityManager.RunningTaskInfo, takeover: ComponentName): Boolean {
+            val card = ComponentName.unflattenFromString(ShellBridge.TAKEOVER_COMPONENT)
+            return listOfNotNull(t.topActivity, t.baseActivity).any { it == takeover || it == card }
+        }
     }
 }

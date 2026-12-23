@@ -33,7 +33,7 @@ internal object LeadIns {
      * seconds of silence while the text goes out; drafts are instant and stay quiet.
      */
     fun phraseFor(toolName: String, inputJson: String = "{}"): String? {
-        if (toolName == "send_text" || toolName == "send_photo") {
+        if (toolName == "send_text" || toolName == "send_photo" || toolName == "reply_to_notification") {
             val confirmed = runCatching { org.json.JSONObject(inputJson).optBoolean("confirmed", false) }.getOrDefault(false)
             return if (confirmed) "Sending." else null
         }

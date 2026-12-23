@@ -28,9 +28,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import lol.fucking.phone.BuildConfig
+import lol.fucking.phone.core.Approvals
 import lol.fucking.phone.core.ConvLog
 import lol.fucking.phone.core.BrainEvent
-import lol.fucking.phone.core.PendingTexts
 import lol.fucking.phone.core.ToolContext
 import lol.fucking.phone.core.ToolResult
 import lol.fucking.phone.core.ToolSpec
@@ -224,7 +224,10 @@ class ClaudeConversation(
             out.send(BrainEvent.TurnDone(expectsReply = false))
             return
         }
-        PendingTexts.turn++
+        // The only place a spoken yes counts: a plain yes approves what's waiting (a draft, a call, a link,
+        // a deletion), and anything else drops it, so no later turn can run it.
+        val asked = Approvals.current() != null
+        Approvals.heard(userText)
         ConvLog.event("turn_start", "user", userText, "history_messages", history.size)
         if (START_OVER.matches(userText.lowercase().trim(' ', '.', '!', ','))) {
             ConvLog.event("start_over")
@@ -234,20 +237,14 @@ class ClaudeConversation(
             out.send(BrainEvent.TurnDone(expectsReply = true))
             return
         }
-        // A plain "no" also drops an MCP deletion waiting for a yes, so a later turn can't run it.
-        if (lol.fucking.phone.core.DraftReplies.isPlainNo(userText)) lol.fucking.phone.tools.PendingMcp.clear()
-        // A plain "no" to a waiting draft cancels it right here: no model round, the card shows it,
-        // and nothing can be sent by a later yes. "No, make it say..." still goes to the model.
-        if ((PendingTexts.current() != null || lol.fucking.phone.core.PendingPhotos.current() != null) &&
-            lol.fucking.phone.core.DraftReplies.isPlainNo(userText)
-        ) {
-            PendingTexts.clear()
-            lol.fucking.phone.core.PendingPhotos.clear()
+        // A plain "no" to what was waiting ends it right here: no model round, and the card shows it.
+        // "No, make it say..." still goes to the model.
+        if (asked && lol.fucking.phone.core.DraftReplies.isPlainNo(userText)) {
             lol.fucking.phone.core.DraftEvents.cancelledByVoice()
             dropSpeculation()
             ConvLog.event("draft_cancelled", "by", "voice")
             append(history, ChatMessage.User(listOf(UserPart.Text(contextLine()), UserPart.Text(userText))))
-            append(history, ChatMessage.Assistant(text = "Cancelled. (The draft was dismissed and not sent.)"))
+            append(history, ChatMessage.Assistant(text = "Cancelled. (What was waiting for a yes was dropped: nothing was sent or done.)"))
             RecentConversation.save(history)
             out.send(BrainEvent.TextDelta("Cancelled."))
             out.send(BrainEvent.Sentence("Cancelled."))
@@ -716,6 +713,10 @@ internal object RecentConversation {
         "where_am_i",
     )
 
+    /** Tools whose first call only drafts or holds something until the user says yes. */
+    private val DRAFT_TOOLS = setOf("send_text", "send_photo", "reply_to_notification")
+    private val HELD_TOOLS = setOf("call", "open_url")
+
     private val LIVE_PICTURE_TOOLS = setOf("look_through_camera", "look_at_screen")
 
     /**
@@ -751,9 +752,10 @@ internal object RecentConversation {
                             "instead of comparing with this.)\n${part.content}",
                         imageJpeg = null,
                     )
-                    (name == "send_text" || name == "send_photo") && part.content.startsWith("Drafted") -> part.copy(
-                        content = "(From an earlier conversation: this draft was never sent and is no longer " +
-                            "waiting; don't offer to send it.)\n${part.content}",
+                    (name in DRAFT_TOOLS && part.content.startsWith("Drafted")) ||
+                        (name in HELD_TOOLS && part.content.startsWith("Held")) -> part.copy(
+                        content = "(From an earlier conversation: this never went ahead and is no longer " +
+                            "waiting; don't offer to finish it.)\n${part.content}",
                     )
                     // Pictures stay (a carried conversation is at most ~10 minutes, ~1.5k tokens each):
                     // dropping one, even with a note saying it was seen, made Haiku decide its earlier

@@ -5,7 +5,9 @@ import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import lol.fucking.phone.core.ConvLog
 import lol.fucking.phone.core.LockAccess
+import lol.fucking.phone.core.PendingActions
 import lol.fucking.phone.core.RichCard
 import lol.fucking.phone.core.ToolContext
 import lol.fucking.phone.core.ToolResult
@@ -223,13 +225,15 @@ internal class ReplyToNotificationTool(app: Context) : BaseTool(app) {
         name = "reply_to_notification",
         description = "Replies to a chat notification (WhatsApp, Messenger, Slack, Google Messages and " +
             "others whose notification has a Reply button) by person, chat or app name, without opening " +
-            "the app. Unless the user clearly said to send it, confirm out loud first (\"Reply to Sarah " +
-            "on WhatsApp: on my way?\") and send after they agree. For a plain SMS with no notification " +
+            "the app. The first call only drafts the reply on a card with Send and Cancel: nothing goes out. " +
+            "Read it back (\"Reply to Sarah on WhatsApp: on my way. Send it?\") and call again with confirmed " +
+            "true only in a later turn, after the user says yes. For a plain SMS with no notification " +
             "use send_text. If several notifications match, this returns an error listing them: ask which.",
         inputSchema = Schema.obj(
             "to" to Schema.string("The person, chat or app to reply to, as the user said it."),
             "message" to Schema.string("The reply text, in the user's words."),
             "app" to Schema.string("Only this app's notifications, if the user named one."),
+            "confirmed" to Schema.boolean("Only true in a later turn, after the user said yes to the read-back. Omit on the first call."),
             required = listOf("to", "message"),
         ),
     )
@@ -269,6 +273,35 @@ internal class ReplyToNotificationTool(app: Context) : BaseTool(app) {
             return fail("More than one notification matches \"$to\": ${names.joinToString("; ")}. Ask the user which one.", "Which chat?")
         }
         val target = top.first
+        val who = chatName(target) ?: to
+        val key = "reply ${target.key}\n$who\n$message"
+        if (input.bool("confirmed") == true) {
+            val held = PendingActions.takeApproved(key) ?: return fail(
+                "No reply to $who with this exact text has a yes from the user. Call this without confirmed to draft it, read it back and ask.",
+                "Confirm first",
+            )
+            return held.run()
+        }
+        // First call: draft only. Nothing is sent until the user says yes in a later turn or taps Send.
+        PendingActions.hold(key, listOf("send", "reply")) { deliver(context.applicationContext, target, who, message) }
+        ConvLog.event("reply_draft", "to", who, "app", target.app, "body", message)
+        return ok(
+            "Drafted on a card with Send and Cancel; nothing is sent yet. In one short sentence say who it's to " +
+                "and the message (reply to $who on ${target.app} saying \"$message\"), ask \"Send it?\", and call " +
+                "listen_for_reply. Don't say it hasn't been sent. Call again with confirmed true only in a later " +
+                "turn, after they say yes.",
+            "Confirm the reply",
+        ).copy(card = RichCard.Confirm(key, "Reply to $who on ${target.app}?", message, "Send"))
+    }
+
+    /** Sends the reply now, through the notification as it is at this moment. Only after a yes or a tap on Send. */
+    private fun deliver(context: Context, drafted: PhoneNotification, who: String, message: String): ToolResult {
+        val gone = fail("That notification is gone, so the reply wasn't sent. Tell the user.", "Reply not sent")
+        val target = NotificationStore.snapshot().firstOrNull { it.key == drafted.key } ?: return gone
+        // Some apps reuse one notification for whichever chat is newest: never answer a different one.
+        if (chatName(target) != chatName(drafted)) {
+            return fail("That notification now shows a different chat, so the reply wasn't sent. Tell the user.", "Reply not sent")
+        }
         val action = target.reply ?: return fail("That notification can't take a reply.", "Can't reply")
         val inputSpec = target.replyInput ?: return fail("That notification can't take a reply.", "Can't reply")
 
@@ -276,14 +309,18 @@ internal class ReplyToNotificationTool(app: Context) : BaseTool(app) {
         val results = Bundle().apply { putCharSequence(inputSpec.resultKey, message) }
         RemoteInput.addResultsToIntent(action.remoteInputs ?: arrayOf(inputSpec), fillIn, results)
         RemoteInput.setResultsSource(fillIn, RemoteInput.SOURCE_FREE_FORM_INPUT)
-        val who = target.conversation ?: target.title ?: to
         return try {
             action.actionIntent.send(context, 0, fillIn)
+            ConvLog.event("reply_sent", "to", who, "app", target.app)
             ok("Replied to $who on ${target.app}.", "Replied to $who")
         } catch (e: PendingIntent.CanceledException) {
-            fail("That notification is gone, so the reply wasn't sent. Tell the user.", "Reply not sent")
+            gone
         }
     }
+
+    /** The person or group a notification is about, without a trailing count ("Sarah (2 messages)"). */
+    private fun chatName(n: PhoneNotification): String? =
+        (n.conversation ?: n.title)?.replace(Regex("""\s*\(\d+[^)]*\)$"""), "")?.trim()?.ifEmpty { null }
 
     private fun sameChat(a: PhoneNotification, b: PhoneNotification): Boolean {
         val x = a.conversation ?: a.title

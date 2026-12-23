@@ -1,34 +1,24 @@
 package lol.fucking.phone.core
 
 /**
- * A text Claude has drafted but not sent. It can only go out after the user says yes in a later turn
- * (or taps Send on its card). Enforced here in code, not only by the prompt: a draft expires, and a
- * new request replaces it.
+ * A text Claude has drafted but not sent. It can only go out after the user's next words are a plain yes
+ * (or they tap Send on its card); see [Approvals], which holds it.
  */
 object PendingTexts {
-    data class Draft(val number: String, val short: String, val spoken: String, val body: String, val turn: Long, val at: Long)
+    data class Draft(val number: String, val short: String, val spoken: String, val body: String)
 
-    private const val LIFETIME_MS = 120_000L
+    fun draft(number: String, short: String, spoken: String, body: String) =
+        Approvals.ask(Draft(number, short, spoken, body), listOf("send", "text"))
 
-    /** Counts user turns; a yes has to arrive in a turn after the draft was made. */
-    @Volatile var turn: Long = 0
+    /** True while a draft with this number and exact text is waiting (answered or not). */
+    fun isWaiting(number: String, body: String): Boolean =
+        (Approvals.current() as? Draft)?.let { it.number == number && it.body == body } == true
 
-    @Volatile private var draft: Draft? = null
+    /** Takes the draft to send it, only for this number and exact text and only after a spoken yes. */
+    fun takeApproved(number: String, body: String): Draft? =
+        Approvals.takeApproved { d -> (d as? Draft)?.takeIf { it.number == number && it.body == body } }
 
-    fun draft(number: String, short: String, spoken: String, body: String) {
-        draft = Draft(number, short, spoken, body, turn, System.currentTimeMillis())
-    }
-
-    /** The waiting draft, if it hasn't expired. */
-    fun current(): Draft? = draft?.takeIf { System.currentTimeMillis() - it.at < LIFETIME_MS }
-
-    /** The waiting draft, only when it's for this number and exact text. */
-    fun take(number: String, body: String): Draft? = current()?.takeIf { it.number == number && it.body == body }
-
-    /** True once the user has spoken again since the draft was made. */
-    fun answeredSince(d: Draft): Boolean = turn > d.turn
-
-    fun clear() {
-        draft = null
-    }
+    /** Takes the draft shown on a card (which knows only the short name) when its Send is tapped. */
+    fun takeTapped(short: String, body: String): Draft? =
+        Approvals.takeTapped { d -> (d as? Draft)?.takeIf { it.short == short && it.body == body } }
 }

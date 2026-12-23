@@ -76,7 +76,8 @@
             </intent-filter>
         </activity>
 
-        <!-- The overlay. Exported so the shell user (am start) and the system ASSIST action can open it. -->
+        <!-- The overlay. Exported so the system ASSIST action (the side key) can open it. Any app can start it
+             this way too, so here it ignores every extra: it only ever opens a normal, visible card. -->
         <activity
             android:name=".ui.TakeoverActivity"
             android:exported="true"
@@ -92,6 +93,15 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- The same overlay for the shell user only (the hotword watcher and adb tests): opened by this
+             name, it also honours the hotword and test extras. DUMP is held by shell and system; an
+             ordinary app can't get it. An alias, not a second activity, so "Hey Google" opens as fast as ever. -->
+        <activity-alias
+            android:name=".ui.TakeoverActivityFromShell"
+            android:targetActivity=".ui.TakeoverActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
 
         <!-- read_notifications, reply_to_notification, now_playing (media sessions). -->
         <service

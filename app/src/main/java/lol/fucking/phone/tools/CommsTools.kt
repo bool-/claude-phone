@@ -19,10 +19,12 @@ import android.telecom.TelecomManager
 import android.telephony.PhoneNumberUtils
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import lol.fucking.phone.core.LockAccess
 import lol.fucking.phone.core.RichCard
+import lol.fucking.phone.core.PendingActions
 import lol.fucking.phone.core.PendingTexts
 import lol.fucking.phone.core.ConvLog
 import lol.fucking.phone.settings.Prefs
@@ -152,6 +154,25 @@ internal object ContactBook {
         return ranked
             .sortedWith(compareByDescending<ContactHit> { it.score }.thenByDescending { it.starred }.thenBy { it.name.length })
             .take(limit)
+    }
+
+    /**
+     * True when exactly this number is saved in the contacts. Stricter than [nameForNumber], whose lookup
+     * is forgiving (it's for showing a name). False without the contacts permission.
+     */
+    fun isSaved(context: Context, number: String): Boolean {
+        if (number.isBlank() || !context.hasPermission(Manifest.permission.READ_CONTACTS)) return false
+        val country = Locale.getDefault().country.ifEmpty { "US" }
+        val uri = Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(PhoneLookup.NUMBER), null, null, null)?.use { c ->
+                var saved = false
+                while (!saved && c.moveToNext()) {
+                    saved = c.getString(0)?.let { PhoneNumberUtils.areSamePhoneNumber(it, number, country) } == true
+                }
+                saved
+            }
+        }.getOrNull() == true
     }
 
     /** Display name for a phone number, or null. Needs READ_CONTACTS (caller checks). */
@@ -305,9 +326,10 @@ internal class CallTool(app: Context) : BaseTool(app) {
 
     override val spec = ToolSpec(
         name = "call",
-        description = "Places a phone call right away to a contact (by name) or a phone number. " +
-            "Unless the user clearly said to call now, confirm out loud first (\"Call Mike Torres?\") " +
-            "and call after they agree. If the name matches several contacts or the contact has " +
+        description = "Places a phone call to a contact (by name) or a phone number. Someone in the " +
+            "contacts is called right away. A number that isn't in the contacts is held: nothing is dialed " +
+            "until you ask and the user says yes, then you call this again with the same input. If the name " +
+            "matches several contacts or the contact has " +
             "several numbers, this returns an error listing them: ask the user which one, then call " +
             "again with the full name and number_type, or the exact number. Works on the lock screen.",
         inputSchema = Schema.obj(
@@ -336,8 +358,36 @@ internal class CallTool(app: Context) : BaseTool(app) {
             is Recipient.Found -> r
         }
         val speaker = input.bool("speakerphone") == true
-        placeCall(ctx.context, found.number, speaker)
-        RecentPeople.note(ctx.context, found.number)
+        val app = ctx.context.applicationContext
+        if (dialsRightAway(app, to, found.number)) return dial(app, found, speaker)
+
+        // A bare number could have come from a message or a web page rather than from the user, so it
+        // waits for their yes in a later turn (or a tap on the card), enforced by PendingActions.
+        val key = "call ${found.number}${if (speaker) " on speaker" else ""}"
+        PendingActions.takeApproved(key)?.let { return it.run() }
+        PendingActions.hold(key, listOf("call", "dial")) { dial(app, found, speaker) }
+        ConvLog.event("call_held", "to", found.number)
+        return ok(
+            "Held: ${prettyNumber(found.number)} isn't in the contacts, so nothing is dialed yet. The card shows the " +
+                "number with Call and Cancel. Ask one short question naming it by its last four digits (\"Call the " +
+                "number ending in ${found.number.filter { it.isDigit() }.takeLast(4)}?\") and call listen_for_reply. " +
+                "If they say yes, call this tool again with exactly the same input; if not, drop it.",
+            "Confirm the call",
+        ).copy(card = RichCard.Confirm(key, "Call this number?", prettyNumber(found.number), "Call"))
+    }
+
+    /**
+     * Someone in the contacts, by name or by their exact saved number. Emergency numbers don't wait either:
+     * Android never lets an ordinary app dial those itself, it opens the phone's dialer with the number
+     * filled in, and an extra question would only cost time.
+     */
+    private fun dialsRightAway(context: Context, to: String, number: String): Boolean =
+        !looksLikeNumber(to) || ContactBook.isSaved(context, number) ||
+            runCatching { context.getSystemService(TelephonyManager::class.java)?.isEmergencyNumber(number) }.getOrNull() == true
+
+    private fun dial(context: Context, found: Recipient.Found, speaker: Boolean): ToolResult {
+        placeCall(context, found.number, speaker)
+        RecentPeople.note(context, found.number)
         return ok("Calling ${found.spoken}${if (speaker) " on speaker" else ""}.", "Calling ${found.short}")
     }
 
@@ -424,12 +474,13 @@ internal class SendTextTool(app: Context) : BaseTool(app) {
                 "Confirm the text",
             ).copy(card = RichCard.MessageDraft(found.short, message))
         }
-        val draft = PendingTexts.take(found.number, message)
-            ?: return fail("No text to ${found.spoken} is waiting for a yes. Read the message back and ask first.", "Confirm first")
-        if (!PendingTexts.answeredSince(draft)) {
-            return fail("The user hasn't said yes yet. Ask them first.", "Confirm first")
+        if (PendingTexts.takeApproved(found.number, message) == null) {
+            return if (PendingTexts.isWaiting(found.number, message)) {
+                fail("The user hasn't said yes yet. Ask them first.", "Confirm first")
+            } else {
+                fail("No text to ${found.spoken} is waiting for a yes. Read the message back and ask first.", "Confirm first")
+            }
         }
-        PendingTexts.clear()
         return deliver(app, found.number, found.short, found.spoken, message)
     }
 
