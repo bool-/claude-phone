@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Puts the Claude Phone bridge behind HTTPS at bridge.example.com. Run once on your server as root:
-#   sudo bash ~/bridge/setup-nginx.sh
+# Puts the Claude Phone bridge behind HTTPS at your own hostname. Run once on your server as root:
+#   sudo bash ~/bridge/setup-nginx.sh bridge.example.com [certificate name]
+# The certificate name is its folder in /etc/letsencrypt/live (default: the hostname). Pass it when
+# a certificate for the parent domain covers the bridge. BRIDGE_HOST and BRIDGE_CERT work too.
 # Safe to run again: it rewrites the same site file and reloads nginx.
 set -euo pipefail
 
-HOST="bridge.example.com"
-CERT_DIR="/etc/letsencrypt/live/example.com"
+HOST="${1:-${BRIDGE_HOST:-}}"
+if [[ -z "${HOST}" ]]; then
+    echo "Usage: setup-nginx.sh <hostname> [certificate name]. Nothing changed." >&2
+    exit 1
+fi
+CERT_DIR="/etc/letsencrypt/live/${2:-${BRIDGE_CERT:-${HOST}}}"
 SITE="/etc/nginx/sites-available/${HOST}"
 ENABLED="/etc/nginx/sites-enabled/${HOST}"
 

@@ -2,6 +2,7 @@
 build/
 /app/build/
 local.properties
+.env
 .idea/
 *.iml
 .kotlin/

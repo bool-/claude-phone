@@ -10,7 +10,10 @@ services:
       BRIDGE_ADDR: "0.0.0.0:8088"
       BRIDGE_DATA: /data
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      # Your own values go in .env next to this file (see .env.example).
       BRIDGE_PUBLIC_URL: ${BRIDGE_PUBLIC_URL:-https://bridge.example.com}
+      # Zone for the message times the MCP tools show.
+      TZ: ${TZ:-UTC}
       # Password for the OAuth consent page (claude.ai connectors). Empty = BRIDGE_TOKEN.
       OAUTH_PASSWORD: ${OAUTH_PASSWORD:-}
       # Optional: a healthchecks ping URL. Pinged every 5 min while connected; /fail when a re-pair is needed.

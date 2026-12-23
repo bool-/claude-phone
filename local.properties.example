@@ -1,0 +1,8 @@
+# Copy the lines you need into local.properties (untracked) and put your own values in.
+# Each can also be a Gradle property (-Pbridge.url=...) or the environment variable named beside it.
+
+# Android SDK location. Android Studio writes this line for you.
+sdk.dir=C\:\\path\\to\\Android\\Sdk
+
+# BRIDGE_PUBLIC_URL: address prefilled in Settings > Google Messages bridge.
+bridge.url=https://bridge.example.com
