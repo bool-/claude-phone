@@ -10,9 +10,14 @@
 # The clipboard is cleared afterwards.
 param(
     # user@host of the server running the bridge. Set BRIDGE_SSH once.
-    [string]$Server = $env:BRIDGE_SSH
+    [string]$Server = $env:BRIDGE_SSH,
+    # Public address of the bridge, for the health check at the end. Set BRIDGE_PUBLIC_URL once;
+    # without it the server checks its own local port.
+    [string]$BridgeUrl = $env:BRIDGE_PUBLIC_URL
 )
 if (-not $Server) { throw "Set BRIDGE_SSH (user@host of the bridge server) or pass -Server." }
+if (-not $BridgeUrl) { $BridgeUrl = "http://127.0.0.1:8088" }
+$BridgeUrl = $BridgeUrl.TrimEnd("/")
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -42,6 +47,6 @@ if (-not $paired) {
 }
 
 Write-Host "Paired. Restarting the bridge..."
-ssh -o ConnectTimeout=10 $Server "cd ~/bridge && docker compose restart bridge >/dev/null 2>&1; sleep 10; curl -s --max-time 10 https://bridge.example.com/health"
+ssh -o ConnectTimeout=10 $Server "cd ~/bridge && docker compose restart bridge >/dev/null 2>&1; sleep 10; curl -s --max-time 10 $BridgeUrl/health"
 Write-Host ""
 Write-Host "Now close the private window WITHOUT signing out."

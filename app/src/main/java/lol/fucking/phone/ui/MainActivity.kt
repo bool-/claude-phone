@@ -2041,7 +2041,7 @@ private fun LineRow(
 private fun BridgeRow(prefs: Prefs, open: Boolean, onToggle: () -> Unit) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
-    var url by remember { mutableStateOf(prefs.bridgeUrl ?: "https://bridge.example.com") }
+    var url by remember { mutableStateOf(prefs.bridgeUrl ?: lol.fucking.phone.BuildConfig.DEFAULT_BRIDGE_URL) }
     var token by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(prefs.bridgeToken != null) }
     var checks by remember { mutableStateOf(0) }

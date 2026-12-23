@@ -14,6 +14,15 @@ A personal Android app built for one phone (a Pixel 10 on Android 17). It's shar
 
 `CONTRACT.md` is the design document; `CLAUDE.md` holds the working notes.
 
+## Your own values
+
+Tracked files hold placeholders only. Your values go in untracked files:
+
+- **App:** `local.properties`, see `local.properties.example`. `bridge.url` prefills the bridge address in Settings; you can also just type it there.
+- **Bridge:** `bridge/.env` on your server, see `bridge/.env.example`. Set `BRIDGE_TOKEN`, `BRIDGE_PUBLIC_URL` and `TZ`.
+- **nginx:** `sudo bash setup-nginx.sh <hostname> [certificate name]`.
+- **`tools/repair-bridge.ps1`:** set the environment variables `BRIDGE_SSH` (user@host) and `BRIDGE_PUBLIC_URL`, or pass `-Server` and `-BridgeUrl`.
+
 ## Caveats
 
 - Uses undocumented Android and Google behavior that can break with any update.

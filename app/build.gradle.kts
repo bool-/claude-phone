@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -5,6 +6,19 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Personal values stay out of git: -P<key>, then the environment variable, then the untracked
+// local.properties (see local.properties.example), then the placeholder.
+val localProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+}
+
+fun localValue(key: String, env: String, placeholder: String): String =
+    listOf(
+        providers.gradleProperty(key).orNull,
+        providers.environmentVariable(env).orNull,
+        localProperties.getProperty(key),
+    ).firstOrNull { !it.isNullOrBlank() }?.trim() ?: placeholder
 
 android {
     namespace = "lol.fucking.phone"
@@ -19,6 +33,11 @@ android {
         // ONNX Runtime (Smart Turn) ships native code for every CPU type (about 36-45 MB each): keep
         // only the Pixel's. Add "x86_64" here to run on an emulator.
         ndk { abiFilters += setOf("arm64-v8a") }
+        // Only prefills Settings > Google Messages bridge; the address saved there wins.
+        buildConfigField(
+            "String", "DEFAULT_BRIDGE_URL",
+            "\"${localValue("bridge.url", "BRIDGE_PUBLIC_URL", "https://bridge.example.com")}\"",
+        )
     }
 
     buildTypes {
