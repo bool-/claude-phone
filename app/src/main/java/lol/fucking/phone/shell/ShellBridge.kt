@@ -43,8 +43,11 @@ object ShellBridge {
     private const val CONNECT_TIMEOUT_MS = 10_000L
     private const val OFF_NOTICE_DELAY_MS = 10_000L
 
-    /** Flattened component the shell service launches on "Hey Google". */
+    /** Flattened component the side key opens (the public ASSIST entry). */
     const val TAKEOVER_COMPONENT = "lol.fucking.phone/lol.fucking.phone.ui.TakeoverActivity"
+
+    /** The same card through its shell-only entry, which the shell service launches on "Hey Google". */
+    const val HOTWORD_COMPONENT = "lol.fucking.phone/lol.fucking.phone.ui.TakeoverActivityFromShell"
 
     private val _status = MutableStateFlow(ShellStatus.NOT_RUNNING)
     val status: StateFlow<ShellStatus> = _status
@@ -469,7 +472,7 @@ object ShellBridge {
         val nowWatching = withContext(lane) {
             try {
                 val enabled = hotwordOverride ?: Prefs(a).hotwordEnabled
-                if (enabled) svc.startHotwordWatch(TAKEOVER_COMPONENT) else svc.stopHotwordWatch()
+                if (enabled) svc.startHotwordWatch(HOTWORD_COMPONENT) else svc.stopHotwordWatch()
                 svc.isWatching()
             } catch (e: RemoteException) {
                 Log.w(TAG, "hotword watch call failed", e)

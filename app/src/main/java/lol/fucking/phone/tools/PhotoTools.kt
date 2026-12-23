@@ -13,7 +13,6 @@ import lol.fucking.phone.core.LockAccess
 import lol.fucking.phone.core.RichCard
 import lol.fucking.phone.core.ConvLog
 import lol.fucking.phone.core.PendingPhotos
-import lol.fucking.phone.core.PendingTexts
 import android.content.Intent
 import lol.fucking.phone.core.ToolContext
 import lol.fucking.phone.core.ToolResult
@@ -402,12 +401,12 @@ internal class SendPhotoTool(app: Context) : BaseTool(app) {
                 "Confirm the photo",
             ).copy(card = RichCard.PhotoDraft(found.short, uris))
         }
-        val draft = PendingPhotos.take(found.number, uris)
-            ?: return@withContext fail("No photo to ${found.spoken} is waiting for a yes. Read it back and ask first.", "Confirm first")
-        if (!PendingPhotos.answeredSince(draft)) {
-            return@withContext fail("The user hasn't said yes yet. Ask them first.", "Confirm first")
-        }
-        PendingPhotos.clear()
+        val draft = PendingPhotos.takeApproved(found.number, uris)
+            ?: return@withContext if (PendingPhotos.isWaiting(found.number, uris)) {
+                fail("The user hasn't said yes yet. Ask them first.", "Confirm first")
+            } else {
+                fail("No photo to ${found.spoken} is waiting for a yes. Read it back and ask first.", "Confirm first")
+            }
         val all = draft.uri.split('\n').map(Uri::parse)
         val unsent = sendPhotos(app, draft.number, all)
         if (unsent.isEmpty()) {

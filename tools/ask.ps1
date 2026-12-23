@@ -12,7 +12,8 @@ $ErrorActionPreference = 'Stop'
 # Never interrupt the owner: bail out while they're using Claude Phone.
 . (Join-Path $PSScriptRoot 'idle-check.ps1')
 $pkg = 'lol.fucking.phone'
-$card = "$pkg/.ui.TakeoverActivity"
+# The shell-only entry (an alias of TakeoverActivity): typed requests are ignored on the public one.
+$card = "$pkg/.ui.TakeoverActivityFromShell"
 
 # am start's --es takes one argument; quote it for the device shell.
 $quoted = "'" + ($Text -replace "'", "'\''") + "'"

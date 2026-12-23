@@ -60,7 +60,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import lol.fucking.phone.core.Approvals
 import lol.fucking.phone.core.MediaHold
+import lol.fucking.phone.core.PendingActions
 import lol.fucking.phone.core.PendingPhotos
 import lol.fucking.phone.core.PendingTexts
 import lol.fucking.phone.tools.openMessagesWithPhoto
@@ -100,6 +102,7 @@ fun RichCards(
                 is RichCard.Message -> MessageCard(card)
                 is RichCard.MessageDraft -> MessageDraftCard(card)
                 is RichCard.PhotoDraft -> PhotoDraftCard(card)
+                is RichCard.Confirm -> ConfirmCard(card)
                 is RichCard.Notifications -> NotificationsCard(card, onOpenNotification)
                 is RichCard.Photos -> PhotosCard(card, onOpenPhoto)
             }
@@ -463,10 +466,6 @@ private fun NotificationsCard(card: RichCard.Notifications, onOpen: (String) -> 
     }
 }
 
-/** The waiting draft's number (the card only knows the short name), if it's still the same text. */
-private fun draftNumber(card: RichCard.MessageDraft): String? =
-    PendingTexts.current()?.takeIf { it.short == card.to && it.body == card.body }?.number
-
 @Composable
 private fun MessageDraftCard(card: RichCard.MessageDraft) {
     val context = LocalContext.current
@@ -494,11 +493,10 @@ private fun MessageDraftCard(card: RichCard.MessageDraft) {
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("Send", Modifier.weight(1f)) {
-                        val draft = PendingTexts.take(draftNumber(card) ?: "", card.body)
+                        val draft = PendingTexts.takeTapped(card.to, card.body)
                         if (draft == null) {
                             status = "This text expired. Ask Claude again."
                         } else {
-                            PendingTexts.clear()
                             status = "Sending…"
                             lol.fucking.phone.core.DraftEvents.tapped()
                             scope.launch {
@@ -516,7 +514,50 @@ private fun MessageDraftCard(card: RichCard.MessageDraft) {
                         }
                     }
                     PillButton("Cancel", Modifier.weight(1f), danger = true) {
-                        PendingTexts.clear()
+                        Approvals.clear()
+                        status = "Cancelled"
+                        lol.fucking.phone.core.DraftEvents.tapped()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A reply, a call to a bare number or a long link waiting for a yes: exactly what will happen, in full. */
+@Composable
+private fun ConfirmCard(card: RichCard.Confirm) {
+    val scope = rememberCoroutineScope()
+    var status by remember(card) { mutableStateOf<String?>(null) }
+    // A spoken "no" cancels it; show it on the card.
+    val voiceCancels by lol.fucking.phone.core.DraftEvents.voiceCancels.collectAsState()
+    val cancelsAtStart = remember(card) { voiceCancels }
+    LaunchedEffect(voiceCancels) { if (voiceCancels != cancelsAtStart && status == null) status = "Cancelled" }
+    Panel(label = "${card.title} Waiting for your yes") {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(card.title, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Medium), color = ClaudeColors.Text)
+            // Never shortened: the end of a long link is the part that matters.
+            Text(card.body, style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp), color = ClaudeColors.Text)
+            val shown = status
+            if (shown != null) {
+                Text(shown, style = TextStyle(fontSize = 14.sp), color = ClaudeColors.TextMuted)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(card.button, Modifier.weight(1f)) {
+                        val held = PendingActions.takeTapped(card.key)
+                        if (held == null) {
+                            status = "This expired. Ask Claude again."
+                        } else {
+                            status = "One moment…"
+                            lol.fucking.phone.core.DraftEvents.tapped()
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) { runCatching { held.run() }.getOrNull() }
+                                status = r?.chip ?: "That didn't work."
+                            }
+                        }
+                    }
+                    PillButton("Cancel", Modifier.weight(1f), danger = true) {
+                        Approvals.clear()
                         status = "Cancelled"
                         lol.fucking.phone.core.DraftEvents.tapped()
                     }
@@ -572,11 +613,10 @@ private fun PhotoDraftCard(card: RichCard.PhotoDraft) {
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("Send", Modifier.weight(1f)) {
-                        val draft = PendingPhotos.current()?.takeIf { it.short == card.to && it.uri == card.uri }
+                        val draft = PendingPhotos.takeTapped(card.to, card.uri)
                         if (draft == null) {
                             status = "This photo expired. Ask Claude again."
                         } else {
-                            PendingPhotos.clear()
                             status = "Sending…"
                             lol.fucking.phone.core.DraftEvents.tapped()
                             scope.launch {
@@ -598,7 +638,7 @@ private fun PhotoDraftCard(card: RichCard.PhotoDraft) {
                         }
                     }
                     PillButton("Cancel", Modifier.weight(1f), danger = true) {
-                        PendingPhotos.clear()
+                        Approvals.clear()
                         status = "Cancelled"
                         lol.fucking.phone.core.DraftEvents.tapped()
                     }

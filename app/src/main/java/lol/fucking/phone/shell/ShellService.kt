@@ -30,7 +30,8 @@ import android.os.Process as OsProcess
  * the overlay's task during a 2.5 s window instead. (`cmd voiceinteraction hide` needs
  * ACCESS_VOICE_INTERACTION_SERVICE, which shell lacks: it never worked.)
  *
- * Only the trigger (and a DETECTED whose trigger was missed) uses `am start`. Results for a running
+ * Only the trigger (and a DETECTED whose trigger was missed) uses `am start`, always on the takeover's
+ * shell-only entry (an alias guarded by android.permission.DUMP): the public one ignores these extras. Results for a running
  * session go out as a package-scoped, registered-receivers-only broadcast that the live takeover
  * activity listens for (guarded by android.permission.DUMP, which shell holds and apps can't get),
  * so a late result can never recreate a card the user already dismissed.

@@ -1,27 +1,24 @@
 package lol.fucking.phone.core
 
 /**
- * A photo drafted to send but not yet sent. It only goes to Messages after the user says yes in a
- * later turn (or taps Send on the card). Same turn counter as texts; expires after two minutes.
+ * A photo drafted to send but not yet sent. It only goes to Messages after the user's next words are a
+ * plain yes (or they tap Send on the card); see [Approvals], which holds it.
  */
 object PendingPhotos {
-    data class Draft(val number: String, val short: String, val spoken: String, val uri: String, val turn: Long, val at: Long)
+    data class Draft(val number: String, val short: String, val spoken: String, val uri: String)
 
-    private const val LIFETIME_MS = 120_000L
+    fun draft(number: String, short: String, spoken: String, uri: String) =
+        Approvals.ask(Draft(number, short, spoken, uri), listOf("send"))
 
-    @Volatile private var draft: Draft? = null
+    /** True while a draft with this number and these photos is waiting (answered or not). */
+    fun isWaiting(number: String, uri: String): Boolean =
+        (Approvals.current() as? Draft)?.let { it.number == number && it.uri == uri } == true
 
-    fun draft(number: String, short: String, spoken: String, uri: String) {
-        draft = Draft(number, short, spoken, uri, PendingTexts.turn, System.currentTimeMillis())
-    }
+    /** Takes the draft to send it, only for this number and these photos and only after a spoken yes. */
+    fun takeApproved(number: String, uri: String): Draft? =
+        Approvals.takeApproved { d -> (d as? Draft)?.takeIf { it.number == number && it.uri == uri } }
 
-    fun current(): Draft? = draft?.takeIf { System.currentTimeMillis() - it.at < LIFETIME_MS }
-
-    fun take(number: String, uri: String): Draft? = current()?.takeIf { it.number == number && it.uri == uri }
-
-    fun answeredSince(d: Draft): Boolean = PendingTexts.turn > d.turn
-
-    fun clear() {
-        draft = null
-    }
+    /** Takes the draft shown on a card (which knows only the short name) when its Send is tapped. */
+    fun takeTapped(short: String, uri: String): Draft? =
+        Approvals.takeTapped { d -> (d as? Draft)?.takeIf { it.short == short && it.uri == uri } }
 }

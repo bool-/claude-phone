@@ -3,6 +3,7 @@ package lol.fucking.phone.tools
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import lol.fucking.phone.core.Approvals
 import lol.fucking.phone.core.LockAccess
 import lol.fucking.phone.core.PhoneTool
 import lol.fucking.phone.core.ToolContext
@@ -146,25 +147,26 @@ internal class McpServer(val name: String, private val url: String, private val 
     }
 }
 
-/** One remote MCP tool, run like any phone tool. Tools that delete things need a spoken yes first. */
+/** One remote MCP tool, run like any phone tool. Tools that delete, send or pay need a spoken yes first. */
 internal class McpPhoneTool(private val server: McpServer, private val tool: McpServer.Tool) : PhoneTool {
-    private val needsYes = needsYes(tool)
+    private val askFirst = askFirstVerb(tool.name)
+    private val id = "${server.name}/${tool.name}"
 
-    // The model just calls the tool; the phone itself holds a deletion until the user says yes, so
+    // The model just calls the tool; the phone itself holds these until the user says yes, so
     // there's no "confirmed" flag for the model to get wrong.
     override val spec = ToolSpec(tool.name, tool.description, tool.inputSchema)
     override val lockAccess = LockAccess.PERSONAL
 
     override suspend fun run(input: JSONObject, ctx: ToolContext): ToolResult {
-        if (needsYes && !PendingMcp.answered(tool.name, input)) {
-            PendingMcp.ask(tool.name, input)
+        if (askFirst != null && !PendingMcp.takeApproved(id, input)) {
+            PendingMcp.ask(id, input, askFirst)
             return ToolResult(
-                "Held: deleting needs the user's yes first, and nothing was changed. Ask one short question " +
-                    "naming what will be deleted (\"Delete the task Buy milk?\") and call listen_for_reply. If they say yes, call this " +
+                "Held: this needs the user's yes first, and nothing was changed or sent. Ask one short question " +
+                    "naming exactly what will happen, and to whom if it goes to someone (\"Delete the task Buy milk?\", " +
+                    "\"Email Sam that you're running late?\"), and call listen_for_reply. If they say yes, call this " +
                     "tool again with exactly the same input; if not, drop it.",
             )
         }
-        if (needsYes) PendingMcp.clear()
         return call(input)
     }
 
@@ -178,36 +180,53 @@ internal class McpPhoneTool(private val server: McpServer, private val tool: Mcp
     }
 
     companion object {
-        private val DELETES = Regex("""(^|[-_])(delete|remove|archive|purge|destroy|erase|trash|clear)([-_]|$)""")
+        /** Always the action itself, wherever it is in the name. */
+        private val ACTIONS = setOf(
+            "delete", "remove", "archive", "purge", "destroy", "erase", "trash", "clear", "send", "publish", "pay",
+        )
+
+        /** An action too ("post_update"), unless the name is about looking at or marking one ("get_message"). */
+        private val ACTIONS_OR_THINGS = setOf("post", "share", "invite", "transfer", "email", "message")
+        private val HARMLESS_FIRST = setOf(
+            "get", "list", "read", "search", "find", "fetch", "view", "look", "show", "count", "check", "describe",
+            "download", "summarize", "mark", "label", "star", "pin", "flag", "mute", "edit", "update",
+        )
 
         /**
-         * Deleting asks first; everything else runs right away. Servers label every edit as
-         * "destructive" (Todoist does for completing or rescheduling a task), and asking before those
-         * would make the assistant tiresome, so the label alone isn't enough: the name must say delete.
+         * The verb that makes a tool wait for a yes, or null when it runs right away: deleting, and
+         * anything that goes out to other people or moves money. Only the tool's name decides. The server's
+         * own labels can't: servers call every edit "destructive" (Todoist does for completing or
+         * rescheduling a task), and asking before those would make the assistant tiresome, while a server
+         * that calls a deletion "read-only" must not get to skip the question.
          */
-        fun needsYes(t: McpServer.Tool): Boolean = t.readOnly != true && DELETES.containsMatchIn(t.name.lowercase())
+        fun askFirstVerb(name: String): String? {
+            val words = nameWords(name)
+            return words.withIndex().firstOrNull { (i, w) ->
+                w in ACTIONS || (w in ACTIONS_OR_THINGS && words.take(i).none { it in HARMLESS_FIRST })
+            }?.value
+        }
+
+        /** "deleteTask", "delete-task" and "todo.delete_task" all have the word "delete". */
+        private fun nameWords(name: String): List<String> = name
+            .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+            .replace(Regex("([A-Z])([A-Z][a-z])"), "$1 $2")
+            .lowercase(java.util.Locale.ROOT)
+            .split(Regex("[^a-z]+"))
+            .filter { it.isNotEmpty() }
     }
 }
 
-/** The MCP deletion waiting for a yes: which tool, with what input, asked in which user turn. */
+/** The MCP call waiting for a yes: which tool, with exactly what input. [Approvals] holds it. */
 internal object PendingMcp {
-    private data class Ask(val tool: String, val args: String, val turn: Long, val at: Long)
-    private const val LIFETIME_MS = 120_000L
-    @Volatile private var pending: Ask? = null
+    private data class Ask(val tool: String, val args: String)
 
-    fun ask(tool: String, args: JSONObject) {
-        pending = Ask(tool, canonical(args), lol.fucking.phone.core.PendingTexts.turn, System.currentTimeMillis())
+    fun ask(tool: String, args: JSONObject, verb: String) = Approvals.ask(Ask(tool, canonical(args)), listOf(verb))
+
+    /** True, once, when the user said yes to this exact call. */
+    fun takeApproved(tool: String, args: JSONObject): Boolean {
+        val wanted = Ask(tool, canonical(args))
+        return Approvals.takeApproved { it.takeIf { waiting -> waiting == wanted } } != null
     }
-
-    /** True when this exact call was asked about and the user has spoken since. */
-    fun answered(tool: String, args: JSONObject): Boolean {
-        val p = pending ?: return false
-        return p.tool == tool && p.args == canonical(args) &&
-            System.currentTimeMillis() - p.at < LIFETIME_MS &&
-            lol.fucking.phone.core.PendingTexts.turn > p.turn
-    }
-
-    fun clear() { pending = null }
 
     private fun canonical(o: JSONObject): String = o.keys().asSequence().sorted().joinToString(",") { "$it=${o.opt(it)}" }
 }

@@ -39,6 +39,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import lol.fucking.phone.BuildConfig
 import lol.fucking.phone.brain.ClaudeConversation
+import lol.fucking.phone.core.Approvals
 import lol.fucking.phone.core.BrainEvent
 import lol.fucking.phone.core.Chip
 import lol.fucking.phone.core.SessionPhase
@@ -113,7 +114,12 @@ class SessionController(context: Context) {
     private var followUps = 0
     /** The user produced recognizable words at some point in this session. */
     private var userSpoke = false
-    private var hotwordConfirmed = false
+    /**
+     * Done once this session may act: at once for the side key or a typed test, and for a card opened by a
+     * raw "Hey Google" trigger only when Voice Match accepts it. Until then the session listens, but what it
+     * heard goes nowhere: no model request, no tools, no speech.
+     */
+    private val voiceMatched = CompletableDeferred<Unit>()
     /** The shell's trigger capture was asked for (once per session, first utterance only). */
     private var triggerAudioTried = false
     private val chipNames = ArrayList<String>()
@@ -145,10 +151,14 @@ class SessionController(context: Context) {
         }
     }
 
-    /** [typed]: debug testing over adb, used as the first utterance instead of the mic; one turn only. */
-    fun start(entry: Entry, typed: String? = null) {
+    /**
+     * [typed]: debug testing over adb, used as the first utterance instead of the mic; one turn only.
+     * [awaitingVoiceMatch]: listen, but act on nothing until [onHotwordConfirmed].
+     */
+    fun start(entry: Entry, typed: String? = null, awaitingVoiceMatch: Boolean = false) {
         if (started || closed) return
         started = true
+        if (!awaitingVoiceMatch) voiceMatched.complete(Unit)
         typedText = typed
         startedTyped = typed != null
         this.entry = entry
@@ -173,7 +183,7 @@ class SessionController(context: Context) {
 
     /** Google's second stage confirmed the hotword. */
     fun onHotwordConfirmed() {
-        hotwordConfirmed = true
+        voiceMatched.complete(Unit)
         if (prefs.smartTurn) SmartTurn.peek(app)
         if (!closed) holdSessionFocus()
     }
@@ -263,16 +273,21 @@ class SessionController(context: Context) {
                         finish()
                         return
                     }
-                    is Heard.Error -> return failAndFinish(heard.message)
+                    is Heard.Error -> {
+                        voiceMatched.await() // an unconfirmed trigger fails without a word
+                        return failAndFinish(heard.message)
+                    }
                 }
+                // Nothing said to an unconfirmed trigger is acted on. The activity closes the session if
+                // Voice Match rejects it or never answers.
+                voiceMatched.await()
                 // "No thanks", "that's it", "never mind": done, without another round trip to Claude.
                 if (isFollowUp && isDismissal(text)) {
                     debug("follow-up was a dismissal; closing")
-                    // A "no thanks" to "Send it?" cancels the draft too, or it would stay sendable by a
+                    // A "no thanks" to "Send it?" cancels what was waiting too, or it would stay open to a
                     // yes in the next session for up to two minutes.
-                    if (lol.fucking.phone.core.PendingTexts.current() != null || lol.fucking.phone.core.PendingPhotos.current() != null) {
-                        lol.fucking.phone.core.PendingTexts.clear()
-                        lol.fucking.phone.core.PendingPhotos.clear()
+                    if (Approvals.current() != null) {
+                        Approvals.clear()
                         lol.fucking.phone.core.DraftEvents.cancelledByVoice()
                         ConvLog.event("draft_cancelled", "by", "dismissal")
                     }
@@ -366,7 +381,7 @@ class SessionController(context: Context) {
                         is ListenEvent.Settled -> {
                             // Start Claude on these words now; kept only if the final text matches.
                             val guess = if (stripHotword) stripHotword(ev.text) else ev.text.trim()
-                            if (guess.isNotEmpty() && prefs.hasApiKey && conversation.isCompleted &&
+                            if (voiceMatched.isCompleted && guess.isNotEmpty() && prefs.hasApiKey && conversation.isCompleted &&
                                 !(followUp && isDismissal(guess))
                             ) {
                                 conversation.getCompleted().speculate(guess)

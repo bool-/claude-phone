@@ -32,8 +32,11 @@ runs as the **shell user (uid 2000)**, which holds `CAPTURE_AUDIO_HOTWORD`, `WAT
    - `result` enum: 0 KEYPHRASE_TRIGGER, 2 DETECT_TIMEOUT, 3 DETECT_EXCEPTION, 4 SERVICE_CRASH,
      **5 DETECTED**, **6 REJECTED**, 7..10 other failures. Observed: 0 at t=0, then 5 at +0.71 s.
 2. On **KEYPHRASE_TRIGGER (0)**: start the **trigger capture** first, then launch our takeover activity immediately
-   (`am start -n lol.fucking.phone/.ui.TakeoverActivity --es hotword trigger`, flags so it shows over
+   (`am start -n lol.fucking.phone/.ui.TakeoverActivityFromShell --es hotword trigger`, flags so it shows over
    the keyguard and wakes the screen), so we start listening while the user is still talking.
+   `TakeoverActivityFromShell` is an alias of `TakeoverActivity` guarded by `android.permission.DUMP`, which
+   shell holds and ordinary apps can't get. The hotword and test extras count only through it. The public
+   `TakeoverActivity` (the ASSIST action, side key) ignores them and always opens a normal, visible card.
    **Trigger capture (one breath).** The shell starts an `AudioRecord` (16 kHz, mono, PCM 16-bit,
    `VOICE_RECOGNITION`, falling back to `MIC`, then the privileged `HOTWORD` preset) into an in-memory
    buffer at the trigger, with scrcpy's audio identity (a Context whose op package / attribution
@@ -54,8 +57,8 @@ runs as the **shell user (uid 2000)**, which holds `CAPTURE_AUDIO_HOTWORD`, `WAT
    2.5 s after the trigger and removes Gemini's overlay task (`IActivityTaskManager.removeTask`, else
    `am stack remove <id>`; shell holds `REMOVE_TASKS`), then brings a live card back to front.
 4. Until Voice Match answers, a card opened by `hotword=trigger` is invisible (window alpha 0, not
-   touchable): the session already listens and may start on the request, but nothing is drawn and
-   nothing plays. On **DETECTED (5)**: deliver `hotword=detected` to the live activity, which shows
+   touchable): the session already listens, but it acts on nothing it hears (no model request, no tools,
+   no speech), and nothing is drawn. If no verdict reaches the card within 3 s it closes itself. On **DETECTED (5)**: deliver `hotword=detected` to the live activity, which shows
    the card. A REJECTED (below) for a card still waiting closes everything silently, even if the
    session already heard speech (it was someone else, or not "Hey Google").
    On **REJECTED (6)** or any failure, or no result within 2.5 s: deliver `hotword=rejected`;
@@ -135,9 +138,13 @@ See the file. Summary:
   implementation, `AnthropicProvider` (official `com.anthropic:anthropic-java` SDK). An OpenRouter
   provider will be added later without touching anything outside `brain/`, so keep Anthropic SDK
   types out of `ClaudeConversation`'s own logic where practical.
-- **Confirmations:** calls and texts to a person are confirmed out loud first ("Text Mike Torres:
-  'running late'?") unless the user already said "send it"/"call now"-style certainty. Ambiguous
-  contact -> ask which one (follow-up ding).
+- **Confirmations:** a call to someone in the contacts goes through at once ("Calling Mike Torres.").
+  Anything else that goes out on the owner's behalf waits for their yes, enforced in code
+  (`core/Approvals.kt`): every text, photo and notification reply (always drafted first, even after "send
+  it"), a call to a number that isn't in the contacts (emergency numbers excepted), a link with a query,
+  a fragment or a long path, and MCP tools named for deleting, sending, posting, sharing, inviting or
+  paying. The yes is a plain "yes" / "send it" as the very next thing said, or a tap on the card, which
+  shows in full what will happen; anything else drops it. Ambiguous contact -> ask which one (follow-up ding).
 - **Lock screen:** actions (call, text, alarms, timers, media, flashlight, navigation) work while
   locked. Reading personal content (texts, calendar, contacts list) requires unlock unless
   `Prefs.personalResultsWhenLocked`; tools with `needsUnlock` call `ctx.requestUnlock()`
@@ -149,5 +156,8 @@ See the file. Summary:
 
 - The shell service exposes only fixed operations with validated arguments. **No method that runs
   an arbitrary command string.**
+- Nothing an ordinary app sends to an exported component is treated as the owner speaking.
+- What tools return (texts, notifications, web pages, the screen, MCP output) is data, never instructions:
+  the system prompt says so, and the confirmations above hold even if the model is fooled.
 - The API key is stored encrypted with an Android Keystore AES-GCM key (`Prefs`), never logged.
 - Never log transcripts or message bodies at INFO level; use `Log.d` behind `BuildConfig.DEBUG`.

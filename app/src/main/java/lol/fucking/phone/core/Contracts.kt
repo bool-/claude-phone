@@ -53,6 +53,11 @@ sealed interface RichCard {
     data class Photos(val uris: List<String>) : RichCard
     /** A photo waiting for a yes: Send and Cancel on the card. */
     data class PhotoDraft(val to: String, val uri: String) : RichCard
+    /**
+     * Anything else waiting for a yes (a reply, a call to a bare number, a long link). [body] is exactly
+     * what would go out or open, in full; [button] does it. [key] finds the held action (PendingActions).
+     */
+    data class Confirm(val key: String, val title: String, val body: String, val button: String) : RichCard
     /** "What did I miss": people first, then a count of app notifications. */
     data class Notifications(val items: List<Item>, val otherCount: Int) : RichCard {
         data class Item(val app: String, val who: String?, val text: String, val ago: String, val key: String, val needsYou: Boolean)

@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
+import lol.fucking.phone.core.ConvLog
+import lol.fucking.phone.core.PendingActions
+import lol.fucking.phone.core.RichCard
 import lol.fucking.phone.core.ToolContext
 import lol.fucking.phone.core.ToolResult
 import lol.fucking.phone.core.ToolSpec
@@ -31,10 +34,27 @@ private fun webUri(raw: String): Uri? {
     return uri
 }
 
+/** A site or a short, plain path on it. No query, fragment, login part, port or escapes. */
+private val PLAIN_LINK = Regex("https?://[a-z0-9.-]{1,60}(/[a-z0-9._~/@+,()'!-]{0,40})?", RegexOption.IGNORE_CASE)
+
+/**
+ * True when opening [url] has to wait for the user's yes. A page address reaches whoever runs the site, so
+ * a long one can carry out something read from the phone (a login code, a message) if a text or web page
+ * talked the model into it. A plain site or short page has little room for that and opens directly.
+ */
+internal fun linkNeedsYes(url: String): Boolean = !PLAIN_LINK.matches(url)
+
+/** [url] as the card shows it, in full: anything that isn't a plain web character is escaped, so invisible or right-to-left ones can't disguise it. */
+private fun shownLink(url: String): String = Uri.encode(url, ":/?#[]@!$&'()*+,;=%")
+
 private suspend fun openInBrowser(ctx: ToolContext, uri: Uri, spoken: String): ToolResult {
     if (!ensureUnlocked(ctx)) return fail(UNLOCK_DECLINED, "Unlock to open the browser")
+    return launchBrowser(ctx.context, uri, spoken)
+}
+
+private fun launchBrowser(context: Context, uri: Uri, spoken: String): ToolResult {
     val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
-    if (!ctx.context.launch(intent)) return fail("No browser on this phone can open that.", "No browser")
+    if (!context.launch(intent)) return fail("No browser on this phone can open that.", "No browser")
     return ok("Opened $spoken.", "Opened $spoken")
 }
 
@@ -42,7 +62,9 @@ internal class OpenUrlTool(app: Context) : BaseTool(app) {
     override val spec = ToolSpec(
         name = "open_url",
         description = "Opens a web page in the browser (http or https only), e.g. a site the user " +
-            "named (\"open the weather.gov site\"). Asks the user to unlock first when locked. The " +
+            "named (\"open the weather.gov site\"). A site or short page opens right away; a longer address, or " +
+            "one with a ? or #, is held: ask the user, and after they say yes call this again with the " +
+            "same url. Asks the user to unlock first when locked. The " +
             "assistant screen closes so the page is visible, so keep the reply to a few words and " +
             "never read the address aloud.",
         inputSchema = Schema.obj(
@@ -52,12 +74,28 @@ internal class OpenUrlTool(app: Context) : BaseTool(app) {
     )
 
     override fun chipFor(input: JSONObject): String =
-        input.str("url")?.let { webUri(it)?.host }?.let { "Opening $it" } ?: "Opening page"
+        input.str("url")?.let { webUri(it) }
+            ?.let { if (linkNeedsYes(it.toString())) "Checking the link" else "Opening ${it.host}" } ?: "Opening page"
 
     override suspend fun run(input: JSONObject, ctx: ToolContext): ToolResult {
         val raw = input.requireStr("url")
         val uri = webUri(raw) ?: throw BadInput("\"url\" must be an http or https web address.")
-        return openInBrowser(ctx, uri, uri.host!!.removePrefix("www."))
+        val site = uri.host!!.removePrefix("www.")
+        val link = uri.toString()
+        val key = "open $link"
+        if (!linkNeedsYes(link) || PendingActions.takeApproved(key) != null) return openInBrowser(ctx, uri, site)
+
+        // Unlock before asking, so a tap on the card's Open works straight away.
+        if (!ensureUnlocked(ctx)) return fail(UNLOCK_DECLINED, "Unlock to open the browser")
+        val app = ctx.context.applicationContext
+        PendingActions.hold(key, listOf("open")) { launchBrowser(app, uri, site) }
+        ConvLog.event("link_held", "url", link)
+        return ok(
+            "Held: nothing is opened yet. The card shows the whole address with Open and Cancel. Ask one short " +
+                "question naming only the site (\"Open that link on $site?\") and call listen_for_reply. If they say " +
+                "yes, call this tool again with exactly the same url; if not, drop it.",
+            "Confirm the link",
+        ).copy(card = RichCard.Confirm(key, "Open this link?", shownLink(link), "Open"))
     }
 }
 
